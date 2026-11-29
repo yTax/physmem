@@ -1,0 +1,8 @@
+build/
+build-*/
+*.obj
+*.ilk
+*.pdb
+*.user
+*.out
+mock_state.txt
