@@ -51,6 +51,37 @@ bool tail_matches(const wchar_t* path, size_t length, const wchar_t* name) {
     return _wcsnicmp(path + (length - name_len), name, name_len) == 0;
 }
 
+bool pe_at(const Phys& phys, uint64_t base) {
+    if (!base || base > 0x00007FFFFFFFFFFFULL) return false;
+    uint64_t candidates[8] = {};
+    size_t count = phys.Candidates(base & ~0xFFFull, candidates, 8);
+    for (size_t i = 0; i < count; ++i) {
+        uint64_t offset = candidates[i] + (base & 0xFFF);
+        uint16_t mz = 0;
+        if (!phys.ReadPhys(offset, &mz, sizeof(mz)) || mz != 0x5A4D) continue;
+        uint32_t lfanew = 0;
+        if (!phys.ReadPhys(offset + 0x3C, &lfanew, sizeof(lfanew))) continue;
+        if (lfanew < 0x40 || lfanew > 0x1000) continue;
+        uint64_t pe = base + lfanew;
+        uint64_t pe_candidates[8] = {};
+        size_t pe_count = phys.Candidates(pe & ~0xFFFull, pe_candidates, 8);
+        for (size_t j = 0; j < pe_count; ++j) {
+            uint32_t signature = 0;
+            if (phys.ReadPhys(pe_candidates[j] + (pe & 0xFFF), &signature, sizeof(signature)) &&
+                signature == 0x00004550)
+                return true;
+        }
+    }
+    return false;
+}
+
+bool valid_peb(const Phys& phys, uint64_t page_pa, uint64_t peb) {
+    uint64_t image_base = 0;
+    if (!phys.ReadPhys(page_pa + (peb & 0xFFF) + 0x10, &image_base, sizeof(image_base)))
+        return false;
+    return pe_at(phys, image_base);
+}
+
 } // namespace
 
 uint32_t FindPid(const wchar_t* image_name) {
@@ -103,6 +134,21 @@ bool Proc::FindModule(const Phys& phys, const wchar_t* name, Module& out) const 
     uint64_t peb = 0;
     if (!Peb(peb)) return false;
 
+    // The PFN map can return a stale page for a VA. A real PEB points at an
+    // image base that carries MZ + PE, so validate candidates before trusting
+    // one and keep it in front for the rest of the walk.
+    uint64_t peb_page = peb & ~0xFFFull;
+    uint64_t page_candidates[8] = {};
+    size_t page_count = phys.Candidates(peb_page, page_candidates, 8);
+    bool peb_valid = false;
+    for (size_t i = 0; i < page_count; ++i) {
+        if (!valid_peb(phys, page_candidates[i], peb)) continue;
+        phys.Prefer(peb_page, page_candidates[i]);
+        peb_valid = true;
+        break;
+    }
+    if (!peb_valid) return false;
+
     uint64_t ldr = 0;
     if (!phys.Read(peb + kPebLdr, ldr) || !ldr) return false;
 
@@ -142,6 +188,12 @@ bool Proc::FindModule(const Phys& phys, const wchar_t* name, Module& out) const 
 }
 
 } // namespace tb
+
+
+
+
+
+
 
 
 

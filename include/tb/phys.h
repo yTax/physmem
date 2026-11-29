@@ -1,4 +1,4 @@
-// VA -> PA translation and memory access on top of the driver.
+﻿// VA -> PA translation and memory access on top of the driver.
 //
 // The map comes from the kernel PFN database (SystemSuperfetchInformation,
 // class 6 over the ranges from class 17). Each PFN entry reports the VA
@@ -21,6 +21,15 @@ public:
     bool BuildMap();
 
     bool Translate(uint64_t va, uint64_t& pa) const;
+
+    // Every physical page that reports this VA. The PFN database stores one VA
+    // per page, so a stale entry can shadow the live one; callers that need
+    // certainty walk the candidates and validate content.
+    size_t Candidates(uint64_t va, uint64_t* out, size_t max) const;
+
+    // Moves a validated physical page to the front of its VA's candidate list.
+    // Swapping inside an equal range keeps the vector sorted.
+    void Prefer(uint64_t va, uint64_t pa) const;
     bool Read(uint64_t va, void* dst, size_t len) const;
     bool Write(uint64_t va, const void* src, size_t len) const;
 
@@ -40,7 +49,11 @@ private:
     };
 
     const Driver& drv_;
-    std::vector<Entry> map_;
+    // Mutable: ordering inside an equal range is a cache hint, not state.
+    mutable std::vector<Entry> map_;
 };
 
 } // namespace tb
+
+
+

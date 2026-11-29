@@ -1,4 +1,4 @@
-#include "tb/phys.h"
+﻿#include "tb/phys.h"
 
 #include <windows.h>
 #include <winternl.h>
@@ -155,10 +155,9 @@ bool Phys::BuildMap() {
         }
     }
 
+    // Keep duplicates: equal VAs from different pages are the stale-vs-live
+    // case, and the caller decides which one is real.
     std::sort(map_.begin(), map_.end(), [](const Entry& a, const Entry& b) { return a.va < b.va; });
-    map_.erase(std::unique(map_.begin(), map_.end(),
-                           [](const Entry& a, const Entry& b) { return a.va == b.va; }),
-               map_.end());
     return !map_.empty();
 }
 
@@ -169,6 +168,27 @@ bool Phys::Translate(uint64_t va, uint64_t& pa) const {
     if (it == map_.end() || it->va != page) return false;
     pa = it->pa + (va & 0xFFF);
     return true;
+}
+
+size_t Phys::Candidates(uint64_t va, uint64_t* out, size_t max) const {
+    uint64_t page = va & ~0xFFFull;
+    auto it = std::lower_bound(map_.begin(), map_.end(), page,
+                               [](const Entry& entry, uint64_t value) { return entry.va < value; });
+    size_t count = 0;
+    for (; it != map_.end() && it->va == page && count < max; ++it, ++count)
+        out[count] = it->pa;
+    return count;
+}
+
+void Phys::Prefer(uint64_t va, uint64_t pa) const {
+    uint64_t page = va & ~0xFFFull;
+    auto first = std::lower_bound(map_.begin(), map_.end(), page,
+                                  [](const Entry& entry, uint64_t value) { return entry.va < value; });
+    for (auto it = first; it != map_.end() && it->va == page; ++it) {
+        if (it->pa != pa) continue;
+        std::iter_swap(first, it);
+        return;
+    }
 }
 
 bool Phys::Read(uint64_t va, void* dst, size_t len) const {
@@ -202,3 +222,6 @@ bool Phys::Write(uint64_t va, const void* src, size_t len) const {
 }
 
 } // namespace tb
+
+
+
