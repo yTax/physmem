@@ -73,13 +73,17 @@ tbmock.exe --keep     # development: keeps the service key so sc stop works
 
 ## Known issues
 
-- **Module walk returns nothing.** The PFN map stores one VA per physical page;
-  when a page is mapped in more than one address space the reported VA is
-  arbitrary, so a lookup can land on a stale mapping. Reads that can be
-  validated by content (the mock state page, checked against its magic) are
-  reliable; pointer chasing from the PEB is not. Fix direction: validate each
-  translated page (MZ + PE header) before trusting it, or take the module
-  range from the caller and scan it page by page with validation.
+- **The PFN map is not a reliable page table.** On 25H2 the per-PFN virtual
+  address is meaningful for private pages but not for everything: image
+  (section-backed) pages are missing from the map entirely, and a PEB lookup
+  can land on another process's PEB. Measured on the mock: the state page
+  resolves and validates against its magic every run; the target's PEB page
+  resolves to a different process almost every run, and the image base VA has
+  zero candidates. Reads validated by content are fine, pointer chasing is not.
+- Consequence: module discovery cannot rely on this map. The product path is
+  either CR3-based translation (needs a backend that can read page-table
+  pages) or a fully validated scan for the PE header, with the module range
+  supplied by the caller.
 - The device object keeps the name the driver shipped with. Renaming it in
-  memory is the path that crashed the box; it stays out until it can be tested
-  in a VM.
+  memory is the path that crashed a test box (`0x7E` on unload); it stays out
+  until it can be tested in a VM.
