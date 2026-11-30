@@ -165,7 +165,8 @@ add_custom_command(TARGET standalone-loader POST_BUILD
 # Target 5: one-time enroller. Brand-free Win32 dialog, plain MSVC, /MT.
 # ---------------------------------------------------------------------------
 add_executable(installer WIN32
-  installer/setup.cpp)
+  installer/setup.cpp
+  installer/shield.cpp)
 set_target_properties(installer PROPERTIES
   OUTPUT_NAME "LoaderSetup"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
@@ -178,7 +179,7 @@ target_include_directories(installer PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/host
   ${YTXW_DIR}/include
   ${YTXW_DIR}/src)
-target_link_libraries(installer PRIVATE host_flow ytxw_core comctl32 shell32 comdlg32)
+target_link_libraries(installer PRIVATE host_flow ytxw_core comctl32 shell32 comdlg32 advapi32 user32)
 
 # Manual-map gate used by scripts/build-release.ps1. Kept outside bin/ so the
 # release scan only sees shipping artifacts.

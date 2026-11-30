@@ -1,6 +1,11 @@
 // One-time enroller: mints a session through the setup code, seals the
 // bootstrap token for the on-disk stub, installs the payload next to RTSS, and
 // completes the device approval so Ctrl+Alt+F9 never prompts again.
+//
+// The sign-in code is always shown in this window, together with a button that
+// opens the approval page, because a customer who cannot read the code cannot
+// approve the PC. The keyboard, mouse, and panel are released before that step,
+// so the code is always displayed on a lit screen.
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
@@ -18,21 +23,28 @@
 #include "common/registry_string.h"
 #include "loader_flow.h"
 #include "product_config.h"
+#include "shield.h"
 
 namespace
 {
-	constexpr int kWindowWidth = 600;
-	constexpr int kWindowHeight = 330;
+	constexpr int kWindowWidth = 620;
+	constexpr int kWindowHeight = 520;
 	constexpr UINT WM_SET_STATUS = WM_APP + 1;
 	constexpr UINT WM_INSTALL_DONE = WM_APP + 2;
+	constexpr UINT WM_SET_ACTIVATION = WM_APP + 3;
 
 	HWND g_code_edit = nullptr;
 	HWND g_path_edit = nullptr;
 	HWND g_status = nullptr;
 	HWND g_install_button = nullptr;
+	HWND g_activate_code = nullptr;
+	HWND g_activate_open = nullptr;
+	HWND g_hint = nullptr;
+	HFONT g_code_font = nullptr;
 	HBRUSH g_background = nullptr;
 	HBRUSH g_field = nullptr;
 	std::atomic<bool> g_running{ false };
+	std::string g_activation_url;
 
 	std::wstring utf8_to_wide(const std::string& text)
 	{
@@ -148,9 +160,26 @@ namespace
 		CloseClipboard();
 	}
 
+	// Setup runs elevated, and a process started by an elevated one inherits that
+	// token. Ask the shell to open the page instead, so the browser stays at the
+	// user's normal integrity level and the customer is not browsing as admin.
 	void open_browser(const std::string& url)
 	{
 		if (url.empty()) return;
+		const std::wstring wide = utf8_to_wide(url);
+		std::wstring command = L"explorer.exe \"" + wide + L"\"";
+		STARTUPINFOW startup = {};
+		startup.cb = sizeof(startup);
+		startup.dwFlags = STARTF_USESHOWWINDOW;
+		startup.wShowWindow = SW_SHOWNORMAL;
+		PROCESS_INFORMATION process = {};
+		if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
+			CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process))
+		{
+			CloseHandle(process.hThread);
+			CloseHandle(process.hProcess);
+			return;
+		}
 		HMODULE shell = LoadLibraryA("shell32.dll");
 		if (!shell) return;
 		typedef HINSTANCE(WINAPI* ShellExecuteAFn)(HWND, LPCSTR, LPCSTR, LPCSTR, LPCSTR, INT);
@@ -162,21 +191,12 @@ namespace
 	struct ActivationNotice
 	{
 		std::string code;
+		std::string url;
 	};
 
-	DWORD WINAPI activation_prompt(LPVOID param)
-	{
-		ActivationNotice* notice = (ActivationNotice*)param;
-		if (!notice) return 0;
-		std::string message = "Sign-in code copied to clipboard:\n\n" + notice->code +
-			"\n\nApprove at the browser activation page to continue.";
-		MessageBoxA(nullptr, message.c_str(), "Activation",
-			MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
-		ytxw::crypto::SecureWipe(notice->code.data(), notice->code.size());
-		delete notice;
-		return 0;
-	}
-
+	// Called from the loader-flow worker thread. The code goes into the window
+	// and the approval page opens in the browser, so the customer can always
+	// read what they are approving.
 	void device_code_notify(const std::string& text)
 	{
 		const std::string marker = "Code: ";
@@ -189,17 +209,21 @@ namespace
 		while (!code.empty() && (code.back() == ' ' || code.back() == '\r'))
 			code.pop_back();
 
+		ActivationNotice* notice = new ActivationNotice();
+		notice->code = code;
+
 		const std::string open_marker = "Open ";
 		if (text.rfind(open_marker, 0) == 0)
 		{
 			size_t url_end = text.find('\n', open_marker.size());
-			open_browser(text.substr(open_marker.size(), url_end - open_marker.size()));
+			notice->url = text.substr(open_marker.size(), url_end - open_marker.size());
+			open_browser(notice->url);
 		}
 		copy_to_clipboard(code);
 
-		ActivationNotice* notice = new ActivationNotice();
-		notice->code = code;
-		CreateThread(nullptr, 0, activation_prompt, notice, 0, nullptr);
+		HWND owner = g_install_button ? GetParent(g_install_button) : nullptr;
+		if (!owner || !PostMessageW(owner, WM_SET_ACTIVATION, 0, (LPARAM)notice))
+			delete notice;
 	}
 
 	std::wstring bootstrap_path()
@@ -271,7 +295,8 @@ namespace
 		const std::wstring source = exe_directory() + L"\\rtss-stub.dll";
 		if (GetFileAttributesW(source.c_str()) == INVALID_FILE_ATTRIBUTES)
 		{
-			*detail = L"Payload file is missing next to the setup program.";
+			*detail = L"The plugin file is missing next to this setup program. "
+				L"Extract the whole download and run it again.";
 			return false;
 		}
 		const std::wstring plugin_dir = rtss_dir + L"\\Plugins\\Client";
@@ -279,9 +304,10 @@ namespace
 		const std::wstring target = plugin_dir + L"\\OverlayUtility.dll";
 		if (CopyFileW(source.c_str(), target.c_str(), FALSE)) return true;
 		if (GetLastError() == ERROR_SHARING_VIOLATION)
-			*detail = L"Close RivaTuner Statistics Server and run setup again.";
+			*detail = L"RivaTuner Statistics Server is holding the plugin file. "
+				L"Close it from the tray, click Complete Setup again, then start it.";
 		else
-			*detail = L"Could not write the plugin file.";
+			*detail = L"Could not write the plugin file. Check that the folder is writable.";
 		return false;
 	}
 
@@ -329,12 +355,13 @@ namespace
 		ytxw::diag::CollectDiag(&diag);
 		const std::string arch = "x64";
 
-		post_status(L"Requesting setup token...");
+		post_status(L"Checking your setup code...");
 		std::string bootstrap_token;
 		std::string expires_at;
 		if (!client.Bootstrap(request->setup_code, product, &bootstrap_token, &expires_at))
 		{
-			outcome.message = L"Invalid or expired setup code.";
+			outcome.message = L"That setup code was not accepted. Copy it again from the portal; "
+				L"codes expire and only work once.";
 			return outcome;
 		}
 		client.SetBearer(bootstrap_token);
@@ -352,7 +379,7 @@ namespace
 		emit("start", "ok");
 		emit("elevated", elevated ? "ok" : "fail");
 
-		post_status(L"Checking RivaTuner Statistics Server...");
+		post_status(L"Looking for RivaTuner Statistics Server...");
 		const std::wstring rtss_exe = request->rtss_dir + L"\\RTSS.exe";
 		const bool rtss_present =
 			!request->rtss_dir.empty() &&
@@ -360,17 +387,21 @@ namespace
 		emit("rtss_check", rtss_present ? "ok" : "fail");
 		if (!rtss_present)
 		{
-			outcome.message = L"RTSS.exe was not found at the selected path.";
+			outcome.message = L"RTSS.exe was not found in the folder above. "
+				L"Pick the folder that contains RTSS.exe.";
 			wipe_bootstrap();
 			return outcome;
 		}
+		// Telemetry only: the hard gate runs on the UI thread before the setup
+		// code is spent (see start_install).
+		emit("rtss_running", shield::RtssRunning() ? "fail" : "ok");
 
-		post_status(L"Sealing credentials...");
+		post_status(L"Storing your local credential...");
 		const bool sealed = seal_bootstrap(bootstrap_token);
 		emit("credential", sealed ? "ok" : "fail");
 		if (!sealed)
 		{
-			outcome.message = L"Could not store the local credential.";
+			outcome.message = L"Could not store the local credential for this Windows account.";
 			wipe_bootstrap();
 			return outcome;
 		}
@@ -379,14 +410,26 @@ namespace
 		emit("self_test", self_test ? "ok" : "fail");
 		if (!self_test)
 		{
-			outcome.message = L"Credential self-test failed.";
+			outcome.message = L"The stored credential did not read back correctly. "
+				L"Run setup again from the same Windows account.";
 			wipe_bootstrap();
 			return outcome;
 		}
 
-		post_status(L"Installing plugin...");
+		post_status(L"Quieting background scanners...");
+		const std::wstring scanner_notes = shield::QuietScanners();
+
+		// The copy into Program Files is the one step a stray click can break.
+		// Input and the panel are held for exactly this window and released before
+		// approval, so the sign-in code is shown on a lit, responsive desktop.
+		post_status(L"Installing the plugin...");
+		shield::SpawnDisplayGuard();
+		shield::Session quiet;
+		std::wstring quiet_error;
+		const bool quiet_ok = quiet.Begin(&quiet_error);
 		std::wstring detail;
 		const bool installed = install_payload(request->rtss_dir, &detail);
+		quiet.Restore();
 		emit("write", installed ? "ok" : "fail");
 		if (!installed)
 		{
@@ -395,18 +438,21 @@ namespace
 			return outcome;
 		}
 
-		post_status(L"Approving this PC...");
+		post_status(L"Waiting for you to approve this PC...");
 		std::string token_error;
 		if (!host::EnsureTokens(&client, product, nullptr, device_code_notify, &token_error))
 		{
-			outcome.message = L"Device approval failed.";
+			outcome.message = L"This PC was not approved. Approve the sign-in code in the browser, "
+				L"then run setup again with a fresh code.";
 			wipe_bootstrap();
 			return outcome;
 		}
 
 		emit("done", "ok");
 		outcome.ok = true;
-		outcome.message = L"Setup complete. Restart RivaTuner Statistics Server and press Ctrl+Alt+F9 in-game.";
+		outcome.message = L"Setup complete.\n\nStart RivaTuner Statistics Server again, "
+			L"then press Ctrl+Alt+F9 in the game.\n" + scanner_notes +
+			(quiet_ok ? L"" : L"\n" + quiet_error);
 		wipe_bootstrap();
 		return outcome;
 	}
@@ -445,19 +491,34 @@ namespace
 			return;
 		}
 
+		// RTSS holds a handle on the plugin file, so the copy can only fail. Check
+		// here, before the code is spent: a setup code is single-use, and burning
+		// one on a predictable failure would send the customer back to the portal
+		// for a fresh code.
+		if (shield::RtssRunning())
+		{
+			ytxw::crypto::SecureWipe((uint8_t*)code.data(), code.size());
+			ytxw::crypto::SecureWipe((uint8_t*)code_buf, sizeof(code_buf));
+			g_running.store(false, std::memory_order_release);
+			set_status(L"RivaTuner Statistics Server is running and is holding the plugin "
+				L"file. Right-click it in the tray, choose Close, then click Complete Setup.");
+			return;
+		}
+
 		auto* request = new InstallRequest();
 		request->setup_code = code;
 		request->rtss_dir = path_buf;
 		ytxw::crypto::SecureWipe((uint8_t*)code_buf, sizeof(code_buf));
-
 		EnableWindow(g_install_button, FALSE);
+		SetWindowTextW(g_install_button, L"Working...");
 		set_status(L"Starting...");
 		if (!CreateThread(nullptr, 0, install_worker, request, 0, nullptr))
 		{
 			delete request;
 			EnableWindow(g_install_button, TRUE);
+			SetWindowTextW(g_install_button, L"Complete Setup");
 			g_running.store(false, std::memory_order_release);
-			set_status(L"Could not start the installer thread.");
+			set_status(L"Could not start the setup thread.");
 		}
 		(void)hwnd;
 	}
@@ -478,6 +539,28 @@ namespace
 		SetWindowTextW(g_path_edit, file);
 	}
 
+	void show_activation(const ActivationNotice& notice)
+	{
+		SetWindowTextW(g_activate_code, utf8_to_wide(notice.code).c_str());
+		EnableWindow(g_activate_code, TRUE);
+		SetWindowTextW(g_activate_open, L"Open approval page");
+		if (!notice.url.empty())
+		{
+			g_activation_url = notice.url;
+			EnableWindow(g_activate_open, TRUE);
+		}
+		set_status(L"Waiting for approval...");
+		if (notice.url.empty())
+			SetWindowTextW(g_hint, L"Approve the code above, then leave this window open "
+				L"until setup finishes.");
+		else
+		{
+			SetWindowTextW(g_hint, L"Approve the code above in the page that just opened, "
+				L"then leave this window open until setup finishes.");
+			SetForegroundWindow(g_activate_open);
+		}
+	}
+
 	LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	{
 		switch (msg)
@@ -485,24 +568,53 @@ namespace
 		case WM_CREATE:
 		{
 			CreateWindowW(L"STATIC", L"Setup Code", WS_CHILD | WS_VISIBLE,
-				24, 22, 120, 20, hwnd, nullptr, nullptr, nullptr);
+				24, 22, 200, 20, hwnd, nullptr, nullptr, nullptr);
 			g_code_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
 				WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-				24, 44, 540, 26, hwnd, nullptr, nullptr, nullptr);
-			CreateWindowW(L"STATIC", L"Server Folder", WS_CHILD | WS_VISIBLE,
-				24, 84, 120, 20, hwnd, nullptr, nullptr, nullptr);
+				24, 44, 556, 26, hwnd, nullptr, nullptr, nullptr);
+			CreateWindowW(L"STATIC", L"Install Folder", WS_CHILD | WS_VISIBLE,
+				24, 84, 200, 20, hwnd, nullptr, nullptr, nullptr);
 			g_path_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", rtss_directory().c_str(),
 				WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-				24, 106, 448, 26, hwnd, nullptr, nullptr, nullptr);
+				24, 106, 464, 26, hwnd, nullptr, nullptr, nullptr);
 			CreateWindowW(L"BUTTON", L"Browse", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-				482, 105, 82, 28, hwnd, (HMENU)1001, nullptr, nullptr);
+				498, 105, 82, 28, hwnd, (HMENU)1001, nullptr, nullptr);
 			g_install_button = CreateWindowW(L"BUTTON", L"Complete Setup",
 				WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-				24, 152, 160, 32, hwnd, (HMENU)1002, nullptr, nullptr);
-			g_status = CreateWindowW(L"STATIC", L"Paste the setup code and click Complete Setup.",
+				24, 152, 176, 34, hwnd, (HMENU)1002, nullptr, nullptr);
+
+			// Approval panel. The code stays visible here for the whole run, so
+			// the customer never has to guess what the browser is asking about.
+			CreateWindowW(L"STATIC", L"Sign-in code", WS_CHILD | WS_VISIBLE,
+				24, 208, 200, 20, hwnd, nullptr, nullptr, nullptr);
+			g_activate_code = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+				WS_CHILD | WS_VISIBLE | ES_READONLY | ES_CENTER | ES_AUTOHSCROLL,
+				24, 230, 556, 34, hwnd, (HMENU)1003, nullptr, nullptr);
+			g_activate_open = CreateWindowW(L"BUTTON", L"Open approval page",
+				WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED,
+				24, 274, 176, 30, hwnd, (HMENU)1004, nullptr, nullptr);
+			g_hint = CreateWindowW(L"STATIC",
+				L"Setup shows the sign-in code here when your browser needs it.",
 				WS_CHILD | WS_VISIBLE | SS_LEFT,
-				24, 200, 540, 96, hwnd, nullptr, nullptr, nullptr);
+				24, 312, 556, 40, hwnd, nullptr, nullptr, nullptr);
+			g_status = CreateWindowW(L"STATIC",
+				L"Paste the setup code and click Complete Setup.",
+				WS_CHILD | WS_VISIBLE | SS_LEFT,
+				24, 358, 556, 110, hwnd, nullptr, nullptr, nullptr);
+
+			g_code_font = CreateFontW(-22, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+				DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+				CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+			if (g_code_font)
+			{
+				SendMessageW(g_activate_code, WM_SETFONT, (WPARAM)g_code_font, TRUE);
+				SendMessageW(g_code_edit, WM_SETFONT, (WPARAM)g_code_font, TRUE);
+			}
+
 			prefill_from_clipboard(g_code_edit);
+			if (shield::RtssRunning())
+				set_status(L"RivaTuner Statistics Server is running. Close it from the tray "
+					L"before you click Complete Setup.");
 			return 0;
 		}
 		case WM_CTLCOLORSTATIC:
@@ -529,13 +641,35 @@ namespace
 			}
 			return 0;
 		}
+		case WM_SET_ACTIVATION:
+		{
+			auto* notice = (ActivationNotice*)lp;
+			if (notice)
+			{
+				show_activation(*notice);
+				delete notice;
+			}
+			return 0;
+		}
 		case WM_INSTALL_DONE:
 		{
 			auto* outcome = (InstallOutcome*)lp;
 			if (outcome)
 			{
-				if (g_install_button) EnableWindow(g_install_button, TRUE);
+				if (g_install_button)
+				{
+					EnableWindow(g_install_button, TRUE);
+					SetWindowTextW(g_install_button, L"Complete Setup");
+				}
 				SetWindowTextW(g_status, outcome->message.c_str());
+				if (outcome->ok)
+				{
+					// The code is spent; stop showing it.
+					SetWindowTextW(g_activate_code, L"");
+					EnableWindow(g_activate_code, FALSE);
+					EnableWindow(g_activate_open, FALSE);
+					SetWindowTextW(g_hint, L"You can close this window.");
+				}
 				MessageBoxW(hwnd, outcome->message.c_str(), L"Setup",
 					MB_OK | (outcome->ok ? MB_ICONINFORMATION : MB_ICONWARNING));
 				delete outcome;
@@ -545,6 +679,7 @@ namespace
 		case WM_COMMAND:
 			if (LOWORD(wp) == 1001) browse_rtss(hwnd);
 			else if (LOWORD(wp) == 1002) start_install(hwnd);
+			else if (LOWORD(wp) == 1004) open_browser(g_activation_url);
 			return 0;
 		case WM_DESTROY:
 			PostQuitMessage(0);
@@ -554,8 +689,19 @@ namespace
 	}
 }
 
-int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
+int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR command_line, int)
 {
+	// Display-guard child: no window, no UI. It exists only to turn the panel
+	// back on if the installer dies before it can do it itself.
+	if (command_line && wcsstr(command_line, L"--display-guard"))
+	{
+		const wchar_t* pid_text = wcsstr(command_line, L"--display-guard");
+		pid_text += wcslen(L"--display-guard");
+		while (*pid_text == L' ') ++pid_text;
+		const unsigned long pid = wcstoul(pid_text, nullptr, 10);
+		if (pid != 0) return shield::RunDisplayGuard(pid);
+	}
+
 	g_background = CreateSolidBrush(RGB(24, 24, 28));
 	g_field = CreateSolidBrush(RGB(38, 38, 44));
 
@@ -585,6 +731,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
 		}
 	}
 
+	if (g_code_font) DeleteObject(g_code_font);
 	if (g_background) DeleteObject(g_background);
 	if (g_field) DeleteObject(g_field);
 	return 0;
