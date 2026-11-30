@@ -27,8 +27,11 @@ bool read_state(const std::wstring& dir, uint64_t& va) {
 
 int wmain(int argc, wchar_t** argv) {
     const wchar_t* image = L"DirectIo64.sys";
-    for (int i = 1; i < argc; ++i)
+    bool enable_writes = false;
+    for (int i = 1; i < argc; ++i) {
         if (wcscmp(argv[i], L"--image") == 0 && i + 1 < argc) image = argv[++i];
+        else if (wcscmp(argv[i], L"--writes") == 0) enable_writes = true;
+    }
 
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -87,12 +90,25 @@ int wmain(int argc, wchar_t** argv) {
     printf("state read=%d magic=%08x health=%u x=%.1f y=%.1f z=%.1f\n", (int)read_ok, state.magic,
            state.health, state.x, state.y, state.z);
 
+    bool write_ok = true;
+    if (enable_writes) {
+        bool enabled = engine.EnableWrites();
+        printf("writes enabled=%d\n", (int)enabled);
+        uint32_t value = 1337;
+        bool wrote = enabled && engine.Write(state_va + offsetof(GameState, health), value);
+        GameState after = {};
+        bool after_ok = engine.Read(state_va, after);
+        printf("write=%d health=%u\n", (int)wrote, after.health);
+        write_ok = wrote && after_ok && after.health == 1337;
+    }
+
     engine.Detach();
     TerminateProcess(child.hProcess, 0);
     CloseHandle(child.hProcess);
     CloseHandle(child.hThread);
 
-    bool ok = read_ok && state.magic == GAME_MAGIC && scanned && hit == module.base;
+    bool ok = read_ok && state.magic == GAME_MAGIC && scanned && hit == module.base && write_ok;
     printf("result=%s\n", ok ? "ok" : "failed");
     return ok ? 0 : 1;
 }
+

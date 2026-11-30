@@ -1,6 +1,7 @@
 ﻿#include "tb/engine.h"
 
 #include <winternl.h>
+#include <psapi.h>
 
 #include <cstring>
 #include <vector>
@@ -121,8 +122,21 @@ uint64_t low_stub_cr3(DirectIo& io) {
     return 0;
 }
 
-bool read_module(Paging& paging, uint64_t peb, const wchar_t* name, ModuleInfo& out) {
-    uint64_t ldr = 0;
+uint64_t DriverBase(const wchar_t* name) {
+    LPVOID bases[256] = {};
+    DWORD needed = 0;
+    if (!EnumDeviceDrivers(bases, sizeof(bases), &needed)) return 0;
+    size_t count = needed / sizeof(LPVOID);
+    if (count > 256) count = 256;
+    for (size_t i = 0; i < count; ++i) {
+        wchar_t base_name[MAX_PATH] = {};
+        if (!GetDeviceDriverBaseNameW(bases[i], base_name, MAX_PATH)) continue;
+        if (_wcsicmp(base_name, name) == 0) return (uint64_t)bases[i];
+    }
+    return 0;
+}
+
+bool read_module(Paging& paging, uint64_t peb, const wchar_t* name, ModuleInfo& out) {    uint64_t ldr = 0;
     if (!paging.Read(peb + 0x18, ldr) || !ldr) return false;
 
     uint64_t head = ldr + 0x20;
@@ -224,11 +238,46 @@ bool Engine::Read(uint64_t va, void* dst, size_t len) {
     return user_ && user_->Read(va, dst, len);
 }
 
+bool Engine::EnableWrites() {
+    if (!system_) return false;
+    uint64_t base = DriverBase(io_.module_name().c_str());
+    if (!base) return false;
+
+    // cmp byte ptr [rcx+0x2C], sil at RVA 0x35FE. If the bytes don't match,
+    // this isn't the build the patch was written for.
+    uint8_t signature[4] = {};
+    if (!system_->Read(base + 0x35FE, signature, sizeof(signature))) return false;
+    const uint8_t expected[4] = {0x40, 0x38, 0x71, 0x2C};
+    if (std::memcmp(signature, expected, sizeof(expected)) != 0) return false;
+
+    // Clear bit 2 of the displacement at 0x3601 so the gate reads 0x28
+    // instead of 0x2C and skips the tag and vendor checks.
+    uint64_t pa = 0;
+    if (!system_->Translate(base + 0x3601, pa)) return false;
+    if (!io_.BitClear(pa, 2)) return false;
+
+    DirectIo::Request request = {};
+    void* view = io_.Map(0x1000, request, true);
+    if (!view) return false;
+    io_.Unmap(request);
+    writes_ = true;
+    return true;
+}
+
 bool Engine::Write(uint64_t va, const void* src, size_t len) {
-    (void)va;
-    (void)src;
-    (void)len;
-    return false; // single-driver write gate not implemented yet
+    if (!user_ || !writes_) return false;
+    auto* in = static_cast<const uint8_t*>(src);
+    while (len) {
+        uint64_t pa = 0;
+        if (!user_->Translate(va, pa)) return false;
+        uint32_t offset = (uint32_t)(va & 0xFFF);
+        uint32_t chunk = (uint32_t)(len > 0x1000 - offset ? 0x1000 - offset : len);
+        if (!io_.Write(pa, in, chunk)) return false;
+        va += chunk;
+        in += chunk;
+        len -= chunk;
+    }
+    return true;
 }
 
 bool Engine::Scan(const ModuleInfo& module, const char* pattern, const char* mask, uint64_t& hit) {
@@ -258,4 +307,10 @@ bool Engine::Scan(const ModuleInfo& module, const char* pattern, const char* mas
 }
 
 } // namespace tb
+
+
+
+
+
+
 

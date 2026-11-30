@@ -24,7 +24,7 @@ Elevated shell, driver image and `mock_game.exe` next to the binaries:
 
 ```
 tbmap.exe --image C:\path\DirectIo64.sys --cr3
-tbengine.exe --image C:\path\DirectIo64.sys
+tbengine.exe --image C:\path\DirectIo64.sys --writes
 ```
 
 `tbmap` prints the system CR3 and the physical page of `ntoskrnl`. Use it to
@@ -91,12 +91,17 @@ tests/mock_game.cpp     target process with a known state page
 | VA-to-PA translation | works, 4-level |
 | module discovery | works |
 | pattern scan | works |
-| writes | not implemented |
+| writes | works (one-bit gate patch, verified by signature) |
 | 5-level paging | not handled |
 
-Writes need the driver's write IOCTL, which is gated by an MD5 tag and a PCI
-vendor check. The gate can be removed with the driver's own bit-clear IOCTL,
-which is a kernel code patch and gets tested in a VM first.
+Writes go through the same driver. The write IOCTL is gated by an MD5 tag and a
+PCI vendor check; `EnableWrites()` checks the gate bytes (`40 38 71 2C` at RVA
+`0x35FE`) and clears one bit at `0x3601` through the driver's own bit-clear
+IOCTL. If the bytes don't match, it refuses to patch.
+
+The driver is loaded from a throwaway copy in `%TEMP%` and the copy is deleted
+after the device opens. Patching the gate dirties the image's cached pages,
+which makes CI reject the original path on a later load; the copy avoids that.
 
 ## Notes
 
@@ -105,3 +110,5 @@ which is a kernel code patch and gets tested in a VM first.
 - System CR3 lives at `+0xA0` in `PROCESSOR_START_BLOCK` in the low 1 MB; the
   kernel entry is at `+0x70`. Offsets from MemProcFS.
 - Reads of unmapped physical pages return zeros, not errors. Validate content.
+
+

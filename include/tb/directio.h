@@ -1,4 +1,4 @@
-// DirectIo64 client: section-mapped physical memory, the primitive ALSysIO
+﻿// DirectIo64 client: section-mapped physical memory, the primitive ALSysIO
 // cannot offer (ZwMapViewOfSection on \Device\PhysicalMemory).
 #pragma once
 
@@ -45,14 +45,23 @@ public:
     bool Unmap(Request& request);
 
     bool Read(uint64_t physical_address, void* dst, uint32_t length);
+
+    // Clears one bit at a physical address. The driver accepts bit 0..3 and
+    // does not authenticate the request.
+    bool BitClear(uint64_t physical_address, uint8_t bit);
     bool Write(uint64_t physical_address, const void* src, uint32_t length);
 
     const std::wstring& service() const { return service_; }
+    // File name the driver was staged under; EnumDeviceDrivers reports it.
+    const std::wstring& module_name() const { return module_name_; }
     HANDLE device() const { return device_; }
 
 private:
     HANDLE device_ = INVALID_HANDLE_VALUE;
     std::wstring service_;
+    std::wstring module_name_;
 };
 
 } // namespace tb
+
+

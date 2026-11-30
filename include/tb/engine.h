@@ -30,7 +30,10 @@ public:
 
     bool Read(uint64_t va, void* dst, size_t len);
 
-    // Not wired: the DirectIo write gate needs the tag plus one code patch.
+    // Opens the DirectIo write gate (one bit in the driver's compare) and
+    // verifies that a writable mapping works. Call once after Attach.
+    bool EnableWrites();
+
     bool Write(uint64_t va, const void* src, size_t len);
 
     template <class T>
@@ -60,8 +63,10 @@ private:
     uint64_t peb_ = 0;
     uint32_t pid_ = 0;
     HANDLE process_ = nullptr;
+    bool writes_ = false;
     std::unique_ptr<Paging> system_;
     std::unique_ptr<Paging> user_;
 };
 
 } // namespace tb
+
