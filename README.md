@@ -22,6 +22,17 @@ wrote for it, so there is no game, no anti-cheat and no target involved.
    page
 5. resolves loaded modules from the PEB, scans their memory, reads fields
 
+```
+userland                                 kernel
+────────                                 ──────
+tbengine                                  DirectIo64.sys
+   │  IOCTL: map page  ───────────────▶   \Device\PhysicalMemory
+   │                                          │
+   ├─ read low 1 MB ──▶ system CR3            │
+   ├─ handle table ──▶ EPROCESS ──▶ process CR3
+   ├─ page-table walk ──▶ any VA -> PA
+   └─ read page ◀─────────────────────────────┘
+```
 The mock "game" prints the address of its state struct. The engine reads it,
 matches its magic, and that's the whole loop.
 
@@ -88,6 +99,7 @@ the quickest way to check that translation works on a given machine.
 - The system CR3 lives at `+0xA0` in the `PROCESSOR_START_BLOCK` in the low
   1 MB. Credit to MemProcFS for the offsets.
 - The superfetch VA-to-PA trick is a dead end on 25H2: image pages are missing
-  from the map and stale entries shadow real ones. Details in the older repo.
+  from the map and stale entries shadow real ones. Details in [byovd-research](https://github.com/yTax/byovd-research).
 - Writing to kernel memory you don't understand costs a bugcheck. Learned
   twice.
+
