@@ -1,26 +1,25 @@
 ﻿# kernel-memory-lab
 
-A small research project around one question: on Windows 11 with memory
-integrity (HVCI) turned on, how far can a normal userland process get at
-another process's memory using nothing but a signed driver?
+Reading another process's memory on Windows 11 with HVCI enabled, through a
+signed driver. I built it to understand how virtual to physical translation
+works when you can't just call `ReadProcessMemory`.
 
-Turns out: all the way, if you pick the right driver and walk the page tables
-yourself.
+Two pieces: a client that loads `DirectIo64.sys` and maps physical memory, and
+a page-table walker on top of it. The walker gets the system CR3 out of the low
+1 MB, then the target's CR3 from its `EPROCESS`, and resolves any virtual
+address from there.
 
-This is a lab, not a product. Everything is tested against a mock process I
-wrote for it, so there is no game, no anti-cheat and no target involved.
+Everything runs against a mock process that prints the address of its state
+struct, so there's a known value at a known address to check against. No game
+and no anti-cheat involved.
 
-## What it does
+## How it works
 
-1. loads a signed driver under a random service name and opens the device it
-   creates
-2. reads the first megabyte of physical memory and pulls the system CR3 out of
-   the boot stub Windows leaves there
-3. finds the target process's `EPROCESS` through the handle table and reads
-   its `DirectoryTableBase` (`+0x28`)
-4. walks the page tables, so any virtual address resolves to an exact physical
-   page
-5. resolves loaded modules from the PEB, scans their memory, reads fields
+1. Load the driver under a random service name. The device name follows it.
+2. Read the low 1 MB. `PROCESSOR_START_BLOCK` holds the system CR3 at `+0xA0`.
+3. Handle table -> target `EPROCESS` -> `DirectoryTableBase` at `+0x28`.
+4. Walk PML4 / PDPT / PD / PT. 1 GB and 2 MB pages handled.
+5. PEB -> module list -> base and size. Read and scan from there.
 
 ```
 userland                                 kernel
@@ -33,25 +32,6 @@ tbengine                                  DirectIo64.sys
    ├─ page-table walk ──▶ any VA -> PA
    └─ read page ◀─────────────────────────────┘
 ```
-The mock "game" prints the address of its state struct. The engine reads it,
-matches its magic, and that's the whole loop.
-
-```
-system cr3=1ae000
-nt=fffff80586200000 pa=11c000000 mz=5a4d
-process cr3=321208000
-module base=7ff654e60000 size=2b000
-state read=1 magic=47414d45 health=100
-```
-
-## Why this driver
-
-`DirectIo64.sys` maps `\Device\PhysicalMemory` with `ZwMapViewOfSection`.
-Most drivers that advertise physical memory access use `MmMapIoSpace`, and the
-kernel refuses to apply that to page-table pages on modern Windows - so those
-drivers can read data pages, but not the tables that say where data lives.
-
-That one difference is the whole project.
 
 ## Layout
 
@@ -81,25 +61,31 @@ build\Release\tbmap.exe --image C:\path\DirectIo64.sys --cr3
 build\Release\tbengine.exe --image C:\path\DirectIo64.sys
 ```
 
-`tbmap` prints the system CR3 and the physical address of `ntoskrnl`, which is
-the quickest way to check that translation works on a given machine.
+`tbmap` prints the system CR3 and the physical address of `ntoskrnl`. It's the
+fastest way to check translation on a new machine.
+
+Output from a working run on 25H2:
+
+```
+attached pid=24532 cr3=466b29000 peb=19bc6e0000
+module base=7ff6e4f70000 size=2b000
+scan=1 hit=7ff6e4f70000 base_match=1
+state read=1 magic=47414d45 health=100
+```
 
 ## Status
 
-| | |
-|---|---|
-| read / translate / scan | done, verified |
-| writes | not wired; the write IOCTL is gated and needs the driver's own bit-clear to open up |
-| 5-level paging | not handled |
+Reads, translation and scan work. Writes aren't wired up: the write IOCTL is
+gated and needs the driver's own bit-clear to open it, and that's a kernel code
+patch I'm not doing outside a VM. 5-level paging isn't handled.
 
 ## Notes
 
-- `MmMapIoSpace` cannot map page-table pages past Windows 10 1803. This is the
-  reason the usual "physical R/W" drivers are useless for translation.
-- The system CR3 lives at `+0xA0` in the `PROCESSOR_START_BLOCK` in the low
-  1 MB. Credit to MemProcFS for the offsets.
-- The superfetch VA-to-PA trick is a dead end on 25H2: image pages are missing
-  from the map and stale entries shadow real ones. Details in [byovd-research](https://github.com/yTax/byovd-research).
-- Writing to kernel memory you don't understand costs a bugcheck. Learned
-  twice.
-
+- `MmMapIoSpace` can't map page-table pages past Windows 10 1803. That's why
+  most "physical R/W" drivers are useless for translation.
+- The system CR3 offsets are from MemProcFS. `+0x70` holds the kernel entry,
+  `+0xA0` the CR3.
+- The superfetch VA-to-PA trick doesn't hold up on 25H2. Wrote up what happened
+  in [byovd-research](https://github.com/yTax/byovd-research).
+- Writing to kernel memory without understanding it costs a bugcheck. Two,
+  actually.
