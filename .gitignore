@@ -1,0 +1,11 @@
+build-dev/
+build-release/
+.vs/
+*.user
+*.suo
+*.pdb
+*.ilk
+*.exp
+*.lib
+dev-configs.json
+*.log

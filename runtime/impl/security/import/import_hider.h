@@ -1,0 +1,773 @@
+﻿#pragma once
+
+namespace import
+{
+	namespace defines
+	{
+		BOOL(*f_set_menu)(HWND hWnd, HMENU hmenu) = nullptr;
+		BOOL(*f_lookup_privilege_value)(LPCSTR lpSystemName, LPCSTR lpName, PLUID lpLuid) = nullptr;
+		BOOL(*f_adjust_token_privileges)(HANDLE TokenHandle, BOOL DisableAllPrivileges, PTOKEN_PRIVILEGES NewState, DWORD BufferLength, PTOKEN_PRIVILEGES PreviousState, PDWORD ReturnLength) = nullptr;
+		BOOL(*f_open_process_token)(HANDLE ProcessHandle, DWORD DesiredAccess, PHANDLE TokenHandle) = nullptr;
+		BOOL(*f_get_token_information)(HANDLE TokenHandle, TOKEN_INFORMATION_CLASS TokenInformationClass, LPVOID TokenInformation, DWORD TokenInformationLength, PDWORD ReturnLength) = nullptr;
+		HANDLE(*f_get_current_process)() = nullptr;
+		BOOL(*f_process32_first_w)(HANDLE hSnapshot, LPPROCESSENTRY32W lppe) = nullptr;
+		BOOL(*f_process32_next_w)(HANDLE hSnapshot, LPPROCESSENTRY32W lppe) = nullptr;
+		BOOL(*f_get_exit_code_process)(HANDLE hProcess, LPDWORD lpExitCode) = nullptr;
+		DWORD(*f_wait_for_single_object)(HANDLE hHandle, DWORD dwMilliseconds) = nullptr;
+		int(*f_multi_byte_to_wide_char)(UINT CodePage, DWORD dwFlags, LPCCH lpMultiByteStr, int cbMultiByte, LPWSTR lpWideCharStr, int cchWideChar) = nullptr;
+		DWORD(*f_get_process_id)(HANDLE Process) = nullptr;
+		HANDLE(*f_open_process)(DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwProcessId) = nullptr;
+		BOOL(*f_thread32_first)(HANDLE hSnapshot, LPTHREADENTRY32 lpte) = nullptr;
+		BOOL(*f_thread32_next)(HANDLE hSnapshot, LPTHREADENTRY32 lpte) = nullptr;
+		HANDLE(*f_open_thread)(DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwThreadId) = nullptr;
+		DWORD(*f_suspend_thread)(HANDLE hThread) = nullptr;
+		DWORD(*f_resume_thread)(HANDLE hThread) = nullptr;
+		VOID(*f_sleep)(DWORD dwMilliseconds) = nullptr;
+		DWORD(*f_get_last_error)() = nullptr;
+		BOOL(*f_get_exit_code_thread)(HANDLE hThread, LPDWORD lpExitCode) = nullptr;
+		BOOL(*f_show_window)(HWND hWnd, int nCmdShow) = nullptr;
+		BOOL(*f_beep)(DWORD dwFreq, DWORD dwDuration) = nullptr;
+		HANDLE(*f_create_toolhelp32_snapshot)(DWORD dwFlags, DWORD th32ProcessID) = nullptr;
+		BOOL(*f_process32_first)(HANDLE hSnapshot, LPPROCESSENTRY32 lppe) = nullptr;
+		BOOL(*f_process32_next)(HANDLE hSnapshot, LPPROCESSENTRY32 lppe) = nullptr;
+		BOOL(*f_get_cursor_pos)(LPPOINT lpPoint) = nullptr;
+		LONG(*f_get_window_long_a)(HWND hWnd, int nIndex) = nullptr;
+		HWND(*f_find_window_a)(LPCSTR lpClassName, LPCSTR lpWindowName) = nullptr;
+		HWND(*f_get_foreground_window)() = nullptr;
+		SHORT(*f_get_async_key_state)(int vKey) = nullptr;
+		HANDLE(*f_create_file_a)(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode, LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile) = nullptr;
+		LONG(*f_nt_read_virtual_memory)(HANDLE ProcessHandle, PVOID BaseAddress, PVOID Buffer, SIZE_T NumberOfBytesToRead, PSIZE_T NumberOfBytesRead) = nullptr;
+		LONG(*f_nt_write_virtual_memory)(HANDLE ProcessHandle, PVOID BaseAddress, PVOID Buffer, SIZE_T NumberOfBytesToWrite, PSIZE_T NumberOfBytesWritten) = nullptr;
+		LONG(*f_nt_protect_virtual_memory)(HANDLE ProcessHandle, PVOID* BaseAddress, PSIZE_T NumberOfBytesToProtect, ULONG NewAccessProtection, PULONG OldAccessProtection) = nullptr;
+		LONG(*f_nt_query_virtual_memory)(HANDLE ProcessHandle, PVOID BaseAddress, ULONG MemoryInformationClass, PVOID MemoryInformation, SIZE_T MemoryInformationLength, PSIZE_T ReturnLength) = nullptr;
+		LONG(*f_nt_allocate_virtual_memory)(HANDLE ProcessHandle, PVOID* BaseAddress, ULONG_PTR ZeroBits, PSIZE_T RegionSize, ULONG AllocationType, ULONG Protect) = nullptr;
+		LONG(*f_nt_free_virtual_memory)(HANDLE ProcessHandle, PVOID* BaseAddress, PSIZE_T RegionSize, ULONG FreeType) = nullptr;
+		BOOL(*f_module32_first)(HANDLE hSnapshot, LPMODULEENTRY32 lpme) = nullptr;
+		BOOL(*f_module32_next)(HANDLE hSnapshot, LPMODULEENTRY32 lpme) = nullptr;
+		BOOL(*f_close_handle)(HANDLE hObject) = nullptr;
+		SIZE_T(*f_virtual_query_ex)(HANDLE hProcess, LPCVOID lpAddress, PMEMORY_BASIC_INFORMATION lpBuffer, SIZE_T dwLength) = nullptr;
+		HWND(*f_get_console_window)() = nullptr;
+		BOOL(*f_set_console_title_a)(LPCSTR lpConsoleTitle) = nullptr;
+		BOOL(*f_get_client_rect)(HWND hWnd, LPRECT lpRect) = nullptr;
+		BOOL(*f_move_window)(HWND hWnd, int X, int Y, int nWidth, int nHeight, BOOL bRepaint) = nullptr;
+		BOOL(*f_set_layered_window_attributes)(HWND hwnd, COLORREF crKey, BYTE bAlpha, DWORD dwFlags) = nullptr;
+		LONG_PTR(*f_set_window_long_a)(HWND hWnd, int nIndex, LONG_PTR dwNewLong) = nullptr;
+		ATOM(*f_register_class_ex_a)(const WNDCLASSEXA* lpwcx) = nullptr;
+		HWND(*f_create_window_ex_a)(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName, DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam) = nullptr;
+		LRESULT(*f_def_window_proc_a)(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) = nullptr;
+		BOOL(*f_set_window_pos)(HWND hWnd, HWND hWndInsertAfter, int X, int Y, int cx, int cy, UINT uFlags) = nullptr;
+		BOOL(*f_set_token_information)(HANDLE TokenHandle, TOKEN_INFORMATION_CLASS TokenInformationClass, LPVOID TokenInformation, DWORD TokenInformationLength) = nullptr;
+		BOOL(*f_duplicate_token_ex)(HANDLE hExistingToken, DWORD dwDesiredAccess, LPSECURITY_ATTRIBUTES lpTokenAttributes, SECURITY_IMPERSONATION_LEVEL ImpersonationLevel, TOKEN_TYPE TokenType, PHANDLE phNewToken) = nullptr;
+		BOOL(*f_create_process_as_user_a)(HANDLE hToken, LPCSTR lpApplicationName, LPSTR lpCommandLine, LPSECURITY_ATTRIBUTES lpProcessAttributes, LPSECURITY_ATTRIBUTES lpThreadAttributes, BOOL bInheritHandles, DWORD dwCreationFlags, LPVOID lpEnvironment, LPCSTR lpCurrentDirectory, LPSTARTUPINFOA lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation) = nullptr;
+		BOOL(*f_get_module_file_name_a)(HMODULE hModule, LPSTR lpFilename, DWORD nSize) = nullptr;
+		DWORD(*f_get_current_process_id)() = nullptr;
+		BOOL(*f_peek_message_a)(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax, UINT wRemoveMsg) = nullptr;
+		BOOL(*f_translate_message)(const MSG* lpMsg) = nullptr;
+		LRESULT(*f_dispatch_message_a)(const MSG* lpMsg) = nullptr;
+		LPVOID(*f_virtual_alloc_ex)(HANDLE hProcess, LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, DWORD flProtect) = nullptr;
+		BOOL(*f_virtual_free_ex)(HANDLE hProcess, LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType) = nullptr;
+		BOOL(*f_virtual_protect_ex)(HANDLE hProcess, LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, PDWORD lpflOldProtect) = nullptr;
+		HANDLE(*f_create_remote_thread)(HANDLE hProcess, LPSECURITY_ATTRIBUTES lpThreadAttributes, SIZE_T dwStackSize, LPTHREAD_START_ROUTINE lpStartAddress, LPVOID lpParameter, DWORD dwCreationFlags, LPDWORD lpThreadId) = nullptr;
+		BOOL(*f_set_window_display_affinity)(HWND hWnd, DWORD dwAffinity) = nullptr;
+		HRESULT(*f_dwm_register_thumbnail)(HWND hwndDestination, HWND hwndSource, PHTHUMBNAIL phThumbnailId) = nullptr;
+		HRESULT(*f_dwm_update_thumbnail_properties)(HTHUMBNAIL hThumbnailId, const DWM_THUMBNAIL_PROPERTIES* ptnProperties) = nullptr;
+		HRESULT(*f_dwm_unregister_thumbnail)(HTHUMBNAIL hThumbnailId) = nullptr;
+		BOOL(*f_destroy_window)(HWND hWnd) = nullptr;
+		BOOL(*f_is_window)(HWND hWnd) = nullptr;
+		HMODULE(*f_get_module_handle_a)(LPCSTR lpModuleName) = nullptr;
+		HMODULE(*f_load_library_a)(LPCSTR lpLibFileName) = nullptr;
+		FARPROC(*f_get_proc_address)(HMODULE hModule, LPCSTR lpProcName) = nullptr;
+		HCURSOR(*f_load_cursor_a)(HINSTANCE hInstance, LPCSTR lpCursorName) = nullptr;
+		UINT(*f_send_input)(UINT cInputs, LPINPUT pInputs, int cbSize) = nullptr;
+	}
+
+	namespace hider
+	{
+		bool setup_hider()
+		{
+			spoof_func;
+
+			HMODULE user_32 = c_importer(LoadLibraryA).get()(xor_a("user32.dll"));
+			HMODULE kernel_32 = c_importer(LoadLibraryA).get()(xor_a("Kernel32.dll"));
+			HMODULE ntdll = c_importer(LoadLibraryA).get()(xor_a("ntdll.dll"));
+			HMODULE win32u = c_importer(LoadLibraryA).get()(xor_a("win32u.dll"));
+			HMODULE dwmapi = c_importer(LoadLibraryA).get()(xor_a("dwmapi.dll"));
+			HMODULE advapi_32 = c_importer(LoadLibraryA).get()(xor_a("advapi32.dll"));
+
+			if (!user_32 || !kernel_32 || !ntdll || !win32u || !dwmapi || !advapi_32)
+				return false;
+
+			void* v_set_menu = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("SetMenu"));
+			void* v_lookup_privilege_value = (void*)c_importer(GetProcAddress).get()(advapi_32, xor_a("LookupPrivilegeValueA"));
+			void* v_adjust_token_privileges = (void*)c_importer(GetProcAddress).get()(advapi_32, xor_a("AdjustTokenPrivileges"));
+			void* v_open_process_token = (void*)c_importer(GetProcAddress).get()(advapi_32, xor_a("OpenProcessToken"));
+			void* v_get_token_information = (void*)c_importer(GetProcAddress).get()(advapi_32, xor_a("GetTokenInformation"));
+			void* v_get_current_process = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("GetCurrentProcess"));
+			void* v_process32_first_w = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Process32FirstW"));
+			void* v_process32_next_w = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Process32NextW"));
+			void* v_get_exit_code_process = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("GetExitCodeProcess"));
+			void* v_wait_for_single_object = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("WaitForSingleObject"));
+			void* v_multi_byte_to_wide_char = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("MultiByteToWideChar"));
+			void* v_get_process_id = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("GetProcessId"));
+			void* v_open_process = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("OpenProcess"));
+			void* v_thread32_first = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Thread32First"));
+			void* v_thread32_next = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Thread32Next"));
+			void* v_open_thread = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("OpenThread"));
+			void* v_suspend_thread = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("SuspendThread"));
+			void* v_resume_thread = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("ResumeThread"));
+			void* v_sleep = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Sleep"));
+			void* v_get_last_error = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("GetLastError"));
+			void* v_get_exit_code_thread = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("GetExitCodeThread"));
+			void* v_show_window = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("ShowWindow"));
+			void* v_beep = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Beep"));
+			void* v_create_toolhelp32_snapshot = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("CreateToolhelp32Snapshot"));
+			void* v_process32_first = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Process32First"));
+			void* v_process32_next = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Process32Next"));
+			void* v_get_cursor_pos = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("GetCursorPos"));
+			void* v_get_window_long_a = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("GetWindowLongA"));
+			void* v_find_window_a = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("FindWindowA"));
+			void* v_get_foreground_window = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("GetForegroundWindow"));
+			void* v_get_async_key_state = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("GetAsyncKeyState"));
+			void* v_create_file_a = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("CreateFileA"));
+			void* v_nt_read_virtual_memory = (void*)c_importer(GetProcAddress).get()(ntdll, xor_a("NtReadVirtualMemory"));
+			void* v_nt_write_virtual_memory = (void*)c_importer(GetProcAddress).get()(ntdll, xor_a("NtWriteVirtualMemory"));
+			void* v_nt_protect_virtual_memory    = (void*)c_importer(GetProcAddress).get()(ntdll, xor_a("NtProtectVirtualMemory"));
+			void* v_nt_query_virtual_memory      = (void*)c_importer(GetProcAddress).get()(ntdll, xor_a("NtQueryVirtualMemory"));
+			void* v_nt_allocate_virtual_memory   = (void*)c_importer(GetProcAddress).get()(ntdll, xor_a("NtAllocateVirtualMemory"));
+			void* v_nt_free_virtual_memory       = (void*)c_importer(GetProcAddress).get()(ntdll, xor_a("NtFreeVirtualMemory"));
+			void* v_module32_first = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Module32First"));
+			void* v_module32_next = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Module32Next"));
+			void* v_close_handle = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("CloseHandle"));
+			void* v_virtual_query_ex = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("VirtualQueryEx"));
+			void* v_get_console_window = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("GetConsoleWindow"));
+			void* v_set_console_title_a = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("SetConsoleTitleA"));
+			void* v_get_client_rect = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("GetClientRect"));
+			void* v_move_window = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("MoveWindow"));
+			void* v_set_layered_window_attributes = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("SetLayeredWindowAttributes"));
+			void* v_set_window_long_a = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("SetWindowLongA"));
+			void* v_register_class_ex_a = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("RegisterClassExA"));
+			void* v_create_window_ex_a = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("CreateWindowExA"));
+			void* v_def_window_proc_a = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("DefWindowProcA"));
+			void* v_set_window_pos = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("SetWindowPos"));
+			void* v_set_token_information = (void*)c_importer(GetProcAddress).get()(advapi_32, xor_a("SetTokenInformation"));
+			void* v_duplicate_token_ex = (void*)c_importer(GetProcAddress).get()(advapi_32, xor_a("DuplicateTokenEx"));
+			void* v_create_process_as_user_a = (void*)c_importer(GetProcAddress).get()(advapi_32, xor_a("CreateProcessAsUserA"));
+			void* v_get_module_file_name_a = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("GetModuleFileNameA"));
+			void* v_get_current_process_id = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("GetCurrentProcessId"));
+			void* v_peek_message_a = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("PeekMessageA"));
+			void* v_translate_message = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("TranslateMessage"));
+			void* v_dispatch_message_a = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("DispatchMessageA"));
+			void* v_virtual_alloc_ex = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("VirtualAllocEx"));
+			void* v_virtual_free_ex = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("VirtualFreeEx"));
+			void* v_virtual_protect_ex = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("VirtualProtectEx"));
+			void* v_create_remote_thread = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("CreateRemoteThread"));
+			void* v_set_window_display_affinity = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("SetWindowDisplayAffinity"));
+			void* v_dwm_register_thumbnail = (void*)c_importer(GetProcAddress).get()(dwmapi, xor_a("DwmRegisterThumbnail"));
+			void* v_dwm_update_thumbnail_properties = (void*)c_importer(GetProcAddress).get()(dwmapi, xor_a("DwmUpdateThumbnailProperties"));
+			void* v_dwm_unregister_thumbnail = (void*)c_importer(GetProcAddress).get()(dwmapi, xor_a("DwmUnregisterThumbnail"));
+			void* v_destroy_window = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("DestroyWindow"));
+			void* v_is_window = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("IsWindow"));
+			void* v_get_module_handle_a = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("GetModuleHandleA"));
+			void* v_load_library_a = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("LoadLibraryA"));
+			void* v_get_proc_address = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("GetProcAddress"));
+			void* v_load_cursor_a = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("LoadCursorA"));
+			void* v_send_input = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("SendInput"));
+
+			*(void**)&defines::f_set_menu = v_set_menu;
+			*(void**)&defines::f_lookup_privilege_value = v_lookup_privilege_value;
+			*(void**)&defines::f_adjust_token_privileges = v_adjust_token_privileges;
+			*(void**)&defines::f_open_process_token = v_open_process_token;
+			*(void**)&defines::f_get_token_information = v_get_token_information;
+			*(void**)&defines::f_get_current_process = v_get_current_process;
+			*(void**)&defines::f_process32_first_w = v_process32_first_w;
+			*(void**)&defines::f_process32_next_w = v_process32_next_w;
+			*(void**)&defines::f_get_exit_code_process = v_get_exit_code_process;
+			*(void**)&defines::f_wait_for_single_object = v_wait_for_single_object;
+			*(void**)&defines::f_multi_byte_to_wide_char = v_multi_byte_to_wide_char;
+			*(void**)&defines::f_get_process_id = v_get_process_id;
+			*(void**)&defines::f_open_process = v_open_process;
+			*(void**)&defines::f_thread32_first = v_thread32_first;
+			*(void**)&defines::f_thread32_next = v_thread32_next;
+			*(void**)&defines::f_open_thread = v_open_thread;
+			*(void**)&defines::f_suspend_thread = v_suspend_thread;
+			*(void**)&defines::f_resume_thread = v_resume_thread;
+			*(void**)&defines::f_sleep = v_sleep;
+			*(void**)&defines::f_get_last_error = v_get_last_error;
+			*(void**)&defines::f_get_exit_code_thread = v_get_exit_code_thread;
+			*(void**)&defines::f_show_window = v_show_window;
+			*(void**)&defines::f_beep = v_beep;
+			*(void**)&defines::f_create_toolhelp32_snapshot = v_create_toolhelp32_snapshot;
+			*(void**)&defines::f_process32_first = v_process32_first;
+			*(void**)&defines::f_process32_next = v_process32_next;
+			*(void**)&defines::f_get_cursor_pos = v_get_cursor_pos;
+			*(void**)&defines::f_get_window_long_a = v_get_window_long_a;
+			*(void**)&defines::f_find_window_a = v_find_window_a;
+			*(void**)&defines::f_get_foreground_window = v_get_foreground_window;
+			*(void**)&defines::f_get_async_key_state = v_get_async_key_state;
+			*(void**)&defines::f_create_file_a = v_create_file_a;
+			*(void**)&defines::f_nt_read_virtual_memory = v_nt_read_virtual_memory;
+			*(void**)&defines::f_nt_write_virtual_memory = v_nt_write_virtual_memory;
+			*(void**)&defines::f_nt_protect_virtual_memory    = v_nt_protect_virtual_memory;
+			*(void**)&defines::f_nt_query_virtual_memory      = v_nt_query_virtual_memory;
+			*(void**)&defines::f_nt_allocate_virtual_memory   = v_nt_allocate_virtual_memory;
+			*(void**)&defines::f_nt_free_virtual_memory       = v_nt_free_virtual_memory;
+			*(void**)&defines::f_module32_first = v_module32_first;
+			*(void**)&defines::f_module32_next = v_module32_next;
+			*(void**)&defines::f_close_handle = v_close_handle;
+			*(void**)&defines::f_virtual_query_ex = v_virtual_query_ex;
+			*(void**)&defines::f_get_console_window = v_get_console_window;
+			*(void**)&defines::f_set_console_title_a = v_set_console_title_a;
+			*(void**)&defines::f_get_client_rect = v_get_client_rect;
+			*(void**)&defines::f_move_window = v_move_window;
+			*(void**)&defines::f_set_layered_window_attributes = v_set_layered_window_attributes;
+			*(void**)&defines::f_set_window_long_a = v_set_window_long_a;
+			*(void**)&defines::f_register_class_ex_a = v_register_class_ex_a;
+			*(void**)&defines::f_create_window_ex_a = v_create_window_ex_a;
+			*(void**)&defines::f_def_window_proc_a = v_def_window_proc_a;
+			*(void**)&defines::f_set_window_pos = v_set_window_pos;
+			*(void**)&defines::f_set_token_information = v_set_token_information;
+			*(void**)&defines::f_duplicate_token_ex = v_duplicate_token_ex;
+			*(void**)&defines::f_create_process_as_user_a = v_create_process_as_user_a;
+			*(void**)&defines::f_get_module_file_name_a = v_get_module_file_name_a;
+			*(void**)&defines::f_get_current_process_id = v_get_current_process_id;
+			*(void**)&defines::f_peek_message_a = v_peek_message_a;
+			*(void**)&defines::f_translate_message = v_translate_message;
+			*(void**)&defines::f_dispatch_message_a = v_dispatch_message_a;
+			*(void**)&defines::f_virtual_alloc_ex = v_virtual_alloc_ex;
+			*(void**)&defines::f_virtual_free_ex = v_virtual_free_ex;
+			*(void**)&defines::f_virtual_protect_ex = v_virtual_protect_ex;
+			*(void**)&defines::f_create_remote_thread = v_create_remote_thread;
+			*(void**)&defines::f_set_window_display_affinity = v_set_window_display_affinity;
+			*(void**)&defines::f_dwm_register_thumbnail = v_dwm_register_thumbnail;
+			*(void**)&defines::f_dwm_update_thumbnail_properties = v_dwm_update_thumbnail_properties;
+			*(void**)&defines::f_dwm_unregister_thumbnail = v_dwm_unregister_thumbnail;
+			*(void**)&defines::f_destroy_window = v_destroy_window;
+			*(void**)&defines::f_is_window = v_is_window;
+			*(void**)&defines::f_get_module_handle_a = v_get_module_handle_a;
+			*(void**)&defines::f_load_library_a = v_load_library_a;
+			*(void**)&defines::f_get_proc_address = v_get_proc_address;
+			*(void**)&defines::f_load_cursor_a = v_load_cursor_a;
+			*(void**)&defines::f_send_input = v_send_input;
+
+			return true;
+		}
+	}
+
+	namespace call
+	{
+		BOOL set_menu(HWND hWnd, HMENU hMenu)
+		{
+			spoof_func;
+
+			return defines::f_set_menu(hWnd, hMenu);
+		}
+
+		BOOL lookup_privilege_value(LPCSTR lpSystemName, LPCSTR lpName, PLUID lpLuid)
+		{
+			spoof_func;
+
+			return defines::f_lookup_privilege_value(lpSystemName, lpName, lpLuid);
+		}
+
+		BOOL adjust_token_privileges(HANDLE TokenHandle, BOOL DisableAllPrivileges, PTOKEN_PRIVILEGES NewState, DWORD BufferLength, PTOKEN_PRIVILEGES PreviousState, PDWORD ReturnLength)
+		{
+			spoof_func;
+
+			return defines::f_adjust_token_privileges(TokenHandle, DisableAllPrivileges, NewState, BufferLength, PreviousState, ReturnLength);
+		}
+
+		BOOL open_process_token(HANDLE ProcessHandle, DWORD DesiredAccess, PHANDLE TokenHandle)
+		{
+			spoof_func;
+
+			return defines::f_open_process_token(ProcessHandle, DesiredAccess, TokenHandle);
+		}
+
+		BOOL get_token_information(HANDLE TokenHandle, TOKEN_INFORMATION_CLASS TokenInformationClass, LPVOID TokenInformation, DWORD TokenInformationLength, PDWORD ReturnLength)
+		{
+			spoof_func;
+
+			return defines::f_get_token_information(TokenHandle, TokenInformationClass, TokenInformation, TokenInformationLength, ReturnLength);
+		}
+
+		HANDLE get_current_process()
+		{
+			spoof_func;
+
+			return defines::f_get_current_process();
+		}
+
+		BOOL process32_first_w(HANDLE hSnapshot, LPPROCESSENTRY32W lppe)
+		{
+			spoof_func;
+
+			return defines::f_process32_first_w(hSnapshot, lppe);
+		}
+
+		BOOL process32_next_w(HANDLE hSnapshot, LPPROCESSENTRY32W lppe)
+		{
+			spoof_func;
+
+			return defines::f_process32_next_w(hSnapshot, lppe);
+		}
+
+		BOOL get_exit_code_process(HANDLE hProcess, LPDWORD lpExitCode)
+		{
+			spoof_func;
+
+			return defines::f_get_exit_code_process(hProcess, lpExitCode);
+		}
+
+		DWORD wait_for_single_object(HANDLE hHandle, DWORD dwMilliseconds)
+		{
+			spoof_func;
+
+			return defines::f_wait_for_single_object(hHandle, dwMilliseconds);
+		}
+
+		int multi_byte_to_wide_char(UINT CodePage, DWORD dwFlags, LPCCH lpMultiByteStr, int cbMultiByte, LPWSTR lpWideCharStr, int cchWideChar)
+		{
+			spoof_func;
+
+			return defines::f_multi_byte_to_wide_char(CodePage, dwFlags, lpMultiByteStr, cbMultiByte, lpWideCharStr, cchWideChar);
+		}
+
+		DWORD get_process_id(HANDLE Process)
+		{
+			spoof_func;
+
+			return defines::f_get_process_id(Process);
+		}
+
+		HANDLE open_process(DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwProcessId)
+		{
+			spoof_func;
+
+			return defines::f_open_process(dwDesiredAccess, bInheritHandle, dwProcessId);
+		}
+
+		BOOL thread32_first(HANDLE hSnapshot, LPTHREADENTRY32 lpte)
+		{
+			spoof_func;
+
+			return defines::f_thread32_first(hSnapshot, lpte);
+		}
+
+		BOOL thread32_next(HANDLE hSnapshot, LPTHREADENTRY32 lpte)
+		{
+			spoof_func;
+
+			return defines::f_thread32_next(hSnapshot, lpte);
+		}
+
+		HANDLE open_thread(DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwThreadId)
+		{
+			spoof_func;
+
+			return defines::f_open_thread(dwDesiredAccess, bInheritHandle, dwThreadId);
+		}
+
+		DWORD suspend_thread(HANDLE hThread)
+		{
+			spoof_func;
+
+			return defines::f_suspend_thread(hThread);
+		}
+
+		DWORD resume_thread(HANDLE hThread)
+		{
+			spoof_func;
+
+			return defines::f_resume_thread(hThread);
+		}
+
+		VOID sleep(DWORD dwMilliseconds)
+		{
+			spoof_func;
+
+			defines::f_sleep(dwMilliseconds);
+		}
+
+		DWORD get_last_error()
+		{
+			spoof_func;
+
+			return defines::f_get_last_error();
+		}
+
+		BOOL get_exit_code_thread(HANDLE hThread, LPDWORD lpExitCode)
+		{
+			spoof_func;
+
+			return defines::f_get_exit_code_thread(hThread, lpExitCode);
+		}
+
+		BOOL show_window(HWND hWnd, int nCmdShow)
+		{
+			spoof_func;
+
+			return defines::f_show_window(hWnd, nCmdShow);
+		}
+
+		BOOL beep(DWORD dwFreq, DWORD dwDuration)
+		{
+			spoof_func;
+
+			return defines::f_beep(dwFreq, dwDuration);
+		}
+
+		HANDLE create_toolhelp32_snapshot(DWORD dwFlags, DWORD th32ProcessID)
+		{
+			spoof_func;
+
+			return defines::f_create_toolhelp32_snapshot(dwFlags, th32ProcessID);
+		}
+
+		BOOL process32_first(HANDLE hSnapshot, LPPROCESSENTRY32 lppe)
+		{
+			spoof_func;
+
+			return defines::f_process32_first(hSnapshot, lppe);
+		}
+
+		BOOL process32_next(HANDLE hSnapshot, LPPROCESSENTRY32 lppe)
+		{
+			spoof_func;
+
+			return defines::f_process32_next(hSnapshot, lppe);
+		}
+
+		BOOL get_cursor_pos(LPPOINT lpPoint)
+		{
+			spoof_func;
+
+			return defines::f_get_cursor_pos(lpPoint);
+		}
+
+		LONG get_window_long_a(HWND hWnd, int nIndex)
+		{
+			spoof_func;
+
+			return defines::f_get_window_long_a(hWnd, nIndex);
+		}
+
+		HWND find_window_a(LPCSTR lpClassName, LPCSTR lpWindowName)
+		{
+			spoof_func;
+
+			return defines::f_find_window_a(lpClassName, lpWindowName);
+		}
+
+		HWND get_foreground_window()
+		{
+			spoof_func;
+
+			return defines::f_get_foreground_window();
+		}
+
+		SHORT get_async_key_state(int vKey)
+		{
+			spoof_func;
+
+			return defines::f_get_async_key_state(vKey);
+		}
+
+		HANDLE create_file_a(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode, LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile)
+		{
+			spoof_func;
+
+			return defines::f_create_file_a(lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
+		}
+
+		LONG nt_read_virtual_memory(HANDLE ProcessHandle, PVOID BaseAddress, PVOID Buffer, SIZE_T NumberOfBytesToRead, PSIZE_T NumberOfBytesRead)
+		{
+			spoof_func;
+
+			return defines::f_nt_read_virtual_memory(ProcessHandle, BaseAddress, Buffer, NumberOfBytesToRead, NumberOfBytesRead);
+		}
+
+		LONG nt_write_virtual_memory(HANDLE ProcessHandle, PVOID BaseAddress, PVOID Buffer, SIZE_T NumberOfBytesToWrite, PSIZE_T NumberOfBytesWritten)
+		{
+			spoof_func;
+
+			return defines::f_nt_write_virtual_memory(ProcessHandle, BaseAddress, Buffer, NumberOfBytesToWrite, NumberOfBytesWritten);
+		}
+
+		LONG nt_protect_virtual_memory(HANDLE ProcessHandle, PVOID* BaseAddress, PSIZE_T NumberOfBytesToProtect, ULONG NewAccessProtection, PULONG OldAccessProtection)
+		{
+			spoof_func;
+
+			return defines::f_nt_protect_virtual_memory(ProcessHandle, BaseAddress, NumberOfBytesToProtect, NewAccessProtection, OldAccessProtection);
+		}
+
+		LONG nt_query_virtual_memory(HANDLE ProcessHandle, PVOID BaseAddress, ULONG MemoryInformationClass, PVOID MemoryInformation, SIZE_T MemoryInformationLength, PSIZE_T ReturnLength)
+		{
+			spoof_func;
+
+			return defines::f_nt_query_virtual_memory(ProcessHandle, BaseAddress, MemoryInformationClass, MemoryInformation, MemoryInformationLength, ReturnLength);
+		}
+
+		LONG nt_allocate_virtual_memory(HANDLE ProcessHandle, PVOID* BaseAddress, ULONG_PTR ZeroBits, PSIZE_T RegionSize, ULONG AllocationType, ULONG Protect)
+		{
+			spoof_func;
+
+			return defines::f_nt_allocate_virtual_memory(ProcessHandle, BaseAddress, ZeroBits, RegionSize, AllocationType, Protect);
+		}
+
+		LONG nt_free_virtual_memory(HANDLE ProcessHandle, PVOID* BaseAddress, PSIZE_T RegionSize, ULONG FreeType)
+		{
+			spoof_func;
+
+			return defines::f_nt_free_virtual_memory(ProcessHandle, BaseAddress, RegionSize, FreeType);
+		}
+
+		BOOL module32_first(HANDLE hSnapshot, LPMODULEENTRY32 lpme)
+		{
+			spoof_func;
+
+			return defines::f_module32_first(hSnapshot, lpme);
+		}
+
+		BOOL module32_next(HANDLE hSnapshot, LPMODULEENTRY32 lpme)
+		{
+			spoof_func;
+
+			return defines::f_module32_next(hSnapshot, lpme);
+		}
+
+		BOOL close_handle(HANDLE hObject)
+		{
+			spoof_func;
+
+			return defines::f_close_handle(hObject);
+		}
+
+		SIZE_T virtual_query_ex(HANDLE hProcess, LPCVOID lpAddress, PMEMORY_BASIC_INFORMATION lpBuffer, SIZE_T dwLength)
+		{
+			spoof_func;
+
+			return defines::f_virtual_query_ex(hProcess, lpAddress, lpBuffer, dwLength);
+		}
+
+		HWND get_console_window()
+		{
+			spoof_func;
+
+			return defines::f_get_console_window();
+		}
+
+		BOOL set_console_title_a(LPCSTR lpConsoleTitle)
+		{
+			spoof_func;
+
+			return defines::f_set_console_title_a(lpConsoleTitle);
+		}
+
+		BOOL get_client_rect(HWND hWnd, LPRECT lpRect)
+		{
+			spoof_func;
+
+			return defines::f_get_client_rect(hWnd, lpRect);
+		}
+
+		BOOL move_window(HWND hWnd, int X, int Y, int nWidth, int nHeight, BOOL bRepaint)
+		{
+			spoof_func;
+
+			return defines::f_move_window(hWnd, X, Y, nWidth, nHeight, bRepaint);
+		}
+
+		BOOL set_layered_window_attributes(HWND hwnd, COLORREF crKey, BYTE bAlpha, DWORD dwFlags)
+		{
+			spoof_func;
+
+			return defines::f_set_layered_window_attributes(hwnd, crKey, bAlpha, dwFlags);
+		}
+
+		LONG_PTR set_window_long_a(HWND hWnd, int nIndex, LONG_PTR dwNewLong)
+		{
+			spoof_func;
+
+			return defines::f_set_window_long_a(hWnd, nIndex, dwNewLong);
+		}
+
+		ATOM register_class_ex_a(const WNDCLASSEXA* lpwcx)
+		{
+			spoof_func;
+
+			return defines::f_register_class_ex_a(lpwcx);
+		}
+
+		HWND create_window_ex_a(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName, DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam)
+		{
+			spoof_func;
+
+			return defines::f_create_window_ex_a(dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam);
+		}
+
+		LRESULT def_window_proc_a(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+		{
+			spoof_func;
+
+			return defines::f_def_window_proc_a(hWnd, Msg, wParam, lParam);
+		}
+
+		BOOL set_window_pos(HWND hWnd, HWND hWndInsertAfter, int X, int Y, int cx, int cy, UINT uFlags)
+		{
+			spoof_func;
+
+			return defines::f_set_window_pos(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags);
+		}
+
+		BOOL set_token_information(HANDLE TokenHandle, TOKEN_INFORMATION_CLASS TokenInformationClass, LPVOID TokenInformation, DWORD TokenInformationLength)
+		{
+			spoof_func;
+
+			return defines::f_set_token_information(TokenHandle, TokenInformationClass, TokenInformation, TokenInformationLength);
+		}
+
+		BOOL duplicate_token_ex(HANDLE hExistingToken, DWORD dwDesiredAccess, LPSECURITY_ATTRIBUTES lpTokenAttributes, SECURITY_IMPERSONATION_LEVEL ImpersonationLevel, TOKEN_TYPE TokenType, PHANDLE phNewToken)
+		{
+			spoof_func;
+
+			return defines::f_duplicate_token_ex(hExistingToken, dwDesiredAccess, lpTokenAttributes, ImpersonationLevel, TokenType, phNewToken);
+		}
+
+		BOOL create_process_as_user_a(HANDLE hToken, LPCSTR lpApplicationName, LPSTR lpCommandLine, LPSECURITY_ATTRIBUTES lpProcessAttributes, LPSECURITY_ATTRIBUTES lpThreadAttributes, BOOL bInheritHandles, DWORD dwCreationFlags, LPVOID lpEnvironment, LPCSTR lpCurrentDirectory, LPSTARTUPINFOA lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation)
+		{
+			spoof_func;
+
+			return defines::f_create_process_as_user_a(hToken, lpApplicationName, lpCommandLine, lpProcessAttributes, lpThreadAttributes, bInheritHandles, dwCreationFlags, lpEnvironment, lpCurrentDirectory, lpStartupInfo, lpProcessInformation);
+		}
+
+		BOOL get_module_file_name_a(HMODULE hModule, LPSTR lpFilename, DWORD nSize)
+		{
+			spoof_func;
+
+			return defines::f_get_module_file_name_a(hModule, lpFilename, nSize);
+		}
+
+		DWORD get_current_process_id()
+		{
+			spoof_func;
+
+			return defines::f_get_current_process_id();
+		}
+
+		BOOL peek_message_a(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax, UINT wRemoveMsg)
+		{
+			spoof_func;
+
+			return defines::f_peek_message_a(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg);
+		}
+
+		BOOL translate_message(const MSG* lpMsg)
+		{
+			spoof_func;
+
+			return defines::f_translate_message(lpMsg);
+		}
+
+		LRESULT dispatch_message_a(const MSG* lpMsg)
+		{
+			spoof_func;
+
+			return defines::f_dispatch_message_a(lpMsg);
+		}
+
+		LPVOID virtual_alloc_ex(HANDLE hProcess, LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, DWORD flProtect)
+		{
+			spoof_func;
+
+			return defines::f_virtual_alloc_ex(hProcess, lpAddress, dwSize, flAllocationType, flProtect);
+		}
+
+		BOOL virtual_protect_ex(HANDLE hProcess, LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, PDWORD lpflOldProtect)
+		{
+			spoof_func;
+
+			return defines::f_virtual_protect_ex(hProcess, lpAddress, dwSize, flNewProtect, lpflOldProtect);
+		}
+
+		BOOL virtual_free_ex(HANDLE hProcess, LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType)
+		{
+			spoof_func;
+
+			return defines::f_virtual_free_ex(hProcess, lpAddress, dwSize, dwFreeType);
+		}
+
+		HANDLE create_remote_thread(HANDLE hProcess, LPSECURITY_ATTRIBUTES lpThreadAttributes, SIZE_T dwStackSize, LPTHREAD_START_ROUTINE lpStartAddress, LPVOID lpParameter, DWORD dwCreationFlags, LPDWORD lpThreadId)
+		{
+			spoof_func;
+
+			return defines::f_create_remote_thread(hProcess, lpThreadAttributes, dwStackSize, lpStartAddress, lpParameter, dwCreationFlags, lpThreadId);
+		}
+
+		BOOL set_window_display_affinity(HWND hWnd, DWORD dwAffinity)
+		{
+			spoof_func;
+			return defines::f_set_window_display_affinity(hWnd, dwAffinity);
+		}
+
+		HRESULT dwm_register_thumbnail(HWND hwndDestination, HWND hwndSource, PHTHUMBNAIL phThumbnailId)
+		{
+			spoof_func;
+			return defines::f_dwm_register_thumbnail(hwndDestination, hwndSource, phThumbnailId);
+		}
+
+		HRESULT dwm_update_thumbnail_properties(HTHUMBNAIL hThumbnailId, const DWM_THUMBNAIL_PROPERTIES* ptnProperties)
+		{
+			spoof_func;
+			return defines::f_dwm_update_thumbnail_properties(hThumbnailId, ptnProperties);
+		}
+
+		HRESULT dwm_unregister_thumbnail(HTHUMBNAIL hThumbnailId)
+		{
+			spoof_func;
+			return defines::f_dwm_unregister_thumbnail(hThumbnailId);
+		}
+
+		BOOL destroy_window(HWND hWnd)
+		{
+			spoof_func;
+			return defines::f_destroy_window(hWnd);
+		}
+
+		BOOL is_window(HWND hWnd)
+		{
+			spoof_func;
+			return defines::f_is_window(hWnd);
+		}
+
+		HMODULE get_module_handle_a(LPCSTR lpModuleName)
+		{
+			spoof_func;
+			return defines::f_get_module_handle_a(lpModuleName);
+		}
+
+		HMODULE load_library_a(LPCSTR lpLibFileName)
+		{
+			spoof_func;
+			return defines::f_load_library_a(lpLibFileName);
+		}
+
+		FARPROC get_proc_address(HMODULE hModule, LPCSTR lpProcName)
+		{
+			spoof_func;
+			return defines::f_get_proc_address(hModule, lpProcName);
+		}
+
+		HCURSOR load_cursor_a(HINSTANCE hInstance, LPCSTR lpCursorName)
+		{
+			spoof_func;
+			return defines::f_load_cursor_a(hInstance, lpCursorName);
+		}
+
+		UINT send_input(UINT cInputs, LPINPUT pInputs, int cbSize)
+		{
+			spoof_func;
+			return defines::f_send_input(cInputs, pInputs, cbSize);
+		}
+
+	}
+}
