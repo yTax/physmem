@@ -148,9 +148,15 @@ bool Phys::BuildMap() {
             auto* request = reinterpret_cast<PfnRequest*>(scratch.data());
             for (uint32_t i = 0; i < count; ++i) {
                 uint64_t va = (uint64_t)request->entries[i].u.virtual_address;
-                if (!va) continue;
+                // The union holds a FileObject pointer for file-backed pages.
+                // Those keys must not be rounded down into a page VA: that is
+                // what made stale entries shadow real ones. A real mapping is
+                // page aligned and canonical.
+                if (!va || (va & 0xFFF)) continue;
+                if (va < 0x10000) continue;
+                if (va > 0x00007FFFFFFFFFFFULL && va < 0xFFFF800000000000ULL) continue;
                 uint64_t pa = (uint64_t)request->entries[i].page_frame_index << 12;
-                map_.push_back({va & ~0xFFFull, pa});
+                map_.push_back({va, pa});
             }
         }
     }
