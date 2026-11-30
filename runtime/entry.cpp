@@ -63,6 +63,13 @@ namespace
 		bool joined = game::threads::stop_all(700);
 		overlay::shutdown();
 		ytxw_runtime_stop();
+		runtime_session::State& session = runtime_session::get();
+		if (!session.config_token.empty())
+		{
+			SecureZeroMemory(session.config_token.data(), session.config_token.size());
+			session.config_token.clear();
+		}
+		SecureZeroMemory(&g_handoff, sizeof(g_handoff));
 		return joined;
 	}
 
@@ -88,6 +95,8 @@ namespace
 			return;
 		}
 		runtime_session::set_from_handoff(handoff, &cfg, false);
+		// The runtime copied every secret it needs into its own state.
+		if (handoff == &g_handoff) SecureZeroMemory(&g_handoff, sizeof(g_handoff));
 
 		wait_for_game_ready();
 		if (runtime::should_stop())
