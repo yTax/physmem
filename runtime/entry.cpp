@@ -121,6 +121,8 @@ namespace
 		}
 		ytxw::net::LoaderClient client;
 		client.SetEndpoint(ep, false);
+		// device_id stays empty: the server resolves it from the session the
+		// telemetry token belongs to, which is also the binding it validates.
 		client.ForensicSnapshot(token_b64, g_snapshot.product, "",
 			g_snapshot.session_id, "integrity_failure", jpeg.data(),
 			jpeg.size());
@@ -175,6 +177,7 @@ namespace
 		bool joined = game::threads::stop_all(700);
 		overlay::shutdown();
 		ytxw_runtime_stop();
+		disarm_snapshot();
 		runtime_session::State& session = runtime_session::get();
 		if (!session.config_token.empty())
 		{
