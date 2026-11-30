@@ -47,6 +47,9 @@ if(TB_TOOLS)
     target_link_libraries(tbcli PRIVATE tb)
     add_executable(tbmap tools/tbmap.cpp)
     target_link_libraries(tbmap PRIVATE tb)
+    add_executable(tbproc tools/tbproc.cpp)
+    target_link_libraries(tbproc PRIVATE tb psapi)
+    target_include_directories(tbproc PRIVATE tests)
 endif()
 
 if(TB_TESTS)
@@ -54,4 +57,6 @@ if(TB_TESTS)
     add_executable(tbmock tests/tbmock.cpp)
     target_link_libraries(tbmock PRIVATE tb)
 endif()
+
+
 

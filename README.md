@@ -115,3 +115,22 @@ levels=4 pa=11c000000 mz=5a4d
 
 That is the exact translation primitive: low-stub CR3, 4-level walk, kernel
 base resolved to its physical page and the page starts with `MZ`.
+### Full chain
+
+`tbproc.exe` runs the whole thing against `mock_game.exe`:
+
+```
+system cr3=1ae000
+nt=fffff80586200000 pa=11c000000 mz=5a4d
+eprocess va=ffffb90a2cb680c0
+process cr3=321208000
+peb=41355ef000 image_base=7ff654e60000
+module base=7ff654e60000 size=2b000 found=1
+state read=1 magic=47414d45 health=100
+state pa=348a74000 translated=1
+write=1 health=1337
+```
+
+Exact translation end to end: low-stub CR3, EPROCESS -> process CR3, PEB ->
+module list, state page -> physical address, write through the second backend,
+read back through the page-table path. No superfetch involved.
