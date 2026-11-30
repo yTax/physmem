@@ -44,14 +44,8 @@ namespace
 
 	ytxw::net::PinnedEndpoint endpoint()
 	{
-		ytxw::YtxwProductConfig cfg{};
-		product::fill_product_config(&cfg, ytxw::YTXW_HOST_SHARED_PROCESS);
 		ytxw::net::PinnedEndpoint ep;
-		ep.ipv4 = "147.135.65.137";
-		ep.port = 8443;
-		ep.host_header = ep.ipv4;
-		memcpy(ep.primary_spki_sha256, cfg.primary_spki_sha256, 32);
-		memcpy(ep.backup_spki_sha256, cfg.backup_spki_sha256, 32);
+		product::resolve_endpoint(&ep, ytxw::YTXW_HOST_SHARED_PROCESS);
 		return ep;
 	}
 

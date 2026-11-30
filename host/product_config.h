@@ -3,7 +3,18 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <string>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 #include <ytxw/config.h>
+#include <ytxw/net.h>
 #include <ytxw/runtime_api.h>
 #include <ytxw/seed_xor.h>
 
@@ -39,10 +50,109 @@ namespace product
 		wipe(decoded, sizeof(decoded));
 	}
 
-	inline void endpoint(char* url, size_t cap)
+	// Decodes the loader hostname onto the stack. The literal never survives in
+	// .rdata (scan-clean); the caller wipes its buffer after copying.
+	inline void loader_host(char* out, size_t cap)
 	{
-		static const unsigned char ip[4] = { 147, 135, 65, 137 };
-		snprintf(url, cap, "https://%u.%u.%u.%u:8443", ip[0], ip[1], ip[2], ip[3]);
+		char decoded[32] = {};
+		YTXW_XOR_LABEL(decoded, "api.titanbypass.com");
+		strncpy_s(out, cap, decoded, _TRUNCATE);
+		wipe(decoded, sizeof(decoded));
+	}
+
+	inline void fallback_ipv4(char out[16])
+	{
+		strncpy_s(out, 16, "147.135.65.137", _TRUNCATE);
+	}
+
+	namespace detail
+	{
+		constexpr unsigned long long kResolveTtlMs = 10ull * 60ull * 1000ull;
+
+		struct CachedEndpoint
+		{
+			char ipv4[16];
+			unsigned long long fetched_ms;
+		};
+
+		inline SRWLOCK* cache_lock()
+		{
+			static SRWLOCK lock = SRWLOCK_INIT;
+			return &lock;
+		}
+
+		inline CachedEndpoint* cache()
+		{
+			static CachedEndpoint entry{};
+			return &entry;
+		}
+
+		inline bool cache_lookup(char out[16], unsigned long long now_ms)
+		{
+			bool hit = false;
+			AcquireSRWLockShared(cache_lock());
+			const CachedEndpoint* c = cache();
+			if (c->ipv4[0] && now_ms - c->fetched_ms < kResolveTtlMs)
+			{
+				memcpy(out, c->ipv4, sizeof(c->ipv4));
+				hit = true;
+			}
+			ReleaseSRWLockShared(cache_lock());
+			return hit;
+		}
+
+		inline void cache_store(const char ipv4[16], unsigned long long now_ms)
+		{
+			AcquireSRWLockExclusive(cache_lock());
+			CachedEndpoint* c = cache();
+			memcpy(c->ipv4, ipv4, sizeof(c->ipv4));
+			c->fetched_ms = now_ms;
+			ReleaseSRWLockExclusive(cache_lock());
+		}
+
+		inline void resolve_ipv4(char out[16])
+		{
+			const unsigned long long now = GetTickCount64();
+			if (cache_lookup(out, now)) return;
+
+			char host[32] = {};
+			loader_host(host, sizeof(host));
+			std::string resolved;
+			if (ytxw::net::ResolveHostDoH(host, &resolved) && !resolved.empty() &&
+				resolved.size() < sizeof(out))
+				strncpy_s(out, 16, resolved.c_str(), _TRUNCATE);
+			else
+				fallback_ipv4(out);
+			wipe(host, sizeof(host));
+			cache_store(out, now);
+		}
+	}
+
+	// Resolves the loader hostname over DoH once (10 minute cache) and fills a
+	// pinned endpoint that carries the hostname for SNI/Host routing. Falls back
+	// to the compiled OVH address when DoH is unreachable or blocked.
+	inline void resolve_endpoint(ytxw::net::PinnedEndpoint* ep, ytxw::YtxwHostMode mode)
+	{
+		if (!ep) return;
+		*ep = ytxw::net::PinnedEndpoint{};
+		char ip[16] = {};
+		detail::resolve_ipv4(ip);
+		char host[32] = {};
+		loader_host(host, sizeof(host));
+
+		const Provisioned& p = provisioned();
+		ep->ipv4 = ip;
+		ep->port = 8443;
+		ep->host_header = host;
+		ep->sni = host;
+		ep->plain_http = false;
+		ep->skip_pin = false;
+		memcpy(ep->primary_spki_sha256, p.primary_spki, 32);
+		memcpy(ep->backup_spki_sha256, p.backup_spki, 32);
+		(void)mode;
+
+		wipe(ip, sizeof(ip));
+		wipe(host, sizeof(host));
 	}
 
 	inline void fill_runtime_config(YtxwRuntimeConfig* out, ytxw::YtxwHostMode mode)
@@ -54,7 +164,14 @@ namespace product
 		memcpy(out->backup_spki_sha256, p.backup_spki, 32);
 		memcpy(out->manifest_ed25519_pubkey, p.manifest_key, 32);
 		memcpy(out->receipt_ed25519_pubkey, p.receipt_key, 32);
-		endpoint(out->base_url, sizeof(out->base_url));
+
+		ytxw::net::PinnedEndpoint ep;
+		resolve_endpoint(&ep, mode);
+		snprintf(out->base_url, sizeof(out->base_url), "https://%s:%u",
+			ep.ipv4.c_str(), (unsigned)ep.port);
+		strncpy_s(out->host_header, sizeof(out->host_header), ep.host_header.c_str(), _TRUNCATE);
+		strncpy_s(out->sni, sizeof(out->sni), ep.sni.c_str(), _TRUNCATE);
+
 		out->host_mode = (uint16_t)mode;
 		out->dev_http_allowed = 0;
 		product_id(out->product_id);
