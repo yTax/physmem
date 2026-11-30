@@ -118,7 +118,7 @@ target_include_directories(host_flow PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/host
   ${YTXW_DIR}/include
   ${YTXW_DIR}/src)
-target_link_libraries(host_flow PUBLIC ytxw_core)
+target_link_libraries(host_flow PUBLIC ytxw_core user32 gdi32)
 
 # ---------------------------------------------------------------------------
 # Target 1: plain on-disk RTSS plugin stub. Links only ytxw_stub plus USER32
@@ -139,7 +139,7 @@ set_target_properties(rtss-stub PROPERTIES
 add_library(stage1-loader SHARED
   stage1-loader/stage1.cpp)
 target_include_directories(stage1-loader PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/host)
-target_link_libraries(stage1-loader PRIVATE host_flow ytxw_core)
+target_link_libraries(stage1-loader PRIVATE host_flow ytxw_core user32)
 set_target_properties(stage1-loader PROPERTIES
   OUTPUT_NAME "stage1-loader"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
@@ -160,6 +160,25 @@ add_custom_command(TARGET standalone-loader POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "$<TARGET_FILE:standalone-loader>"
     "${CMAKE_BINARY_DIR}/bin/TitanLoader.exe")
+
+# ---------------------------------------------------------------------------
+# Target 5: one-time enroller. Brand-free Win32 dialog, plain MSVC, /MT.
+# ---------------------------------------------------------------------------
+add_executable(installer WIN32
+  installer/setup.cpp)
+set_target_properties(installer PROPERTIES
+  OUTPUT_NAME "LoaderSetup"
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+  RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin")
+# One UAC prompt up front so the plugin copy into the RTSS tree succeeds.
+target_link_options(installer PRIVATE
+  "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
+target_include_directories(installer PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/host
+  ${YTXW_DIR}/include
+  ${YTXW_DIR}/src)
+target_link_libraries(installer PRIVATE host_flow ytxw_core comctl32 shell32 comdlg32)
 
 # Manual-map gate used by scripts/build-release.ps1. Kept outside bin/ so the
 # release scan only sees shipping artifacts.
@@ -187,7 +206,7 @@ target_include_directories(titan_runtime_core PUBLIC
   ${YTXW_DIR}/include
   ${YTXW_DIR}/src)
 target_link_libraries(titan_runtime_core PUBLIC
-  ytxw_core d3d11 dxgi dcomp dwmapi dwrite ole32 winmm advapi32 user32)
+  ytxw_core d3d11 dxgi dcomp dwmapi dwrite ole32 winmm advapi32 user32 gdi32)
 target_compile_options(titan_runtime_core PRIVATE /W0)
 
 add_library(titan-runtime SHARED runtime/entry.cpp)
@@ -227,7 +246,7 @@ if(YTXW_BUILD_RUNTIME_DEV)
     ${YTXW_DIR}/src)
   target_compile_definitions(titan_runtime_core_dev PUBLIC CLIENT_DEV_LOCAL=1)
   target_link_libraries(titan_runtime_core_dev PUBLIC
-    ytxw_core_dev d3d11 dxgi dcomp dwmapi dwrite ole32 winmm advapi32 user32)
+    ytxw_core_dev d3d11 dxgi dcomp dwmapi dwrite ole32 winmm advapi32 user32 gdi32)
   target_compile_options(titan_runtime_core_dev PRIVATE /W0)
 
   add_library(titan-dev-dll SHARED runtime/entry.cpp)

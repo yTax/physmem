@@ -11,11 +11,13 @@
 #include <vector>
 
 #include <ytxw/crypto.h>
+#include <ytxw/diag.h>
 #include <ytxw/hwid.h>
 #include <ytxw/loader_client.h>
 #include <ytxw/net.h>
 
 #include "product_config.h"
+#include "screencap.h"
 
 namespace host
 {
@@ -37,6 +39,65 @@ namespace host
 		bool cancelled(std::atomic<bool>* cancel)
 		{
 			return cancel && cancel->load(std::memory_order_acquire);
+		}
+
+		bool is_elevated()
+		{
+			HANDLE token = nullptr;
+			if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+			TOKEN_ELEVATION elevation{};
+			DWORD size = sizeof(elevation);
+			bool elevated = GetTokenInformation(token, TokenElevation, &elevation,
+				sizeof(elevation), &size) != 0 && elevation.TokenIsElevated != 0;
+			CloseHandle(token);
+			return elevated;
+		}
+
+		void wipe_profile(ytxw::hwid::HardwareProfile* profile)
+		{
+			if (!profile) return;
+			auto wipe_field = [](std::string* value)
+			{
+				if (!value->empty())
+					ytxw::crypto::SecureWipe(value->data(), value->size());
+				value->clear();
+			};
+			wipe_field(&profile->cpu_vendor_brand_stepping);
+			wipe_field(&profile->baseboard_manufacturer);
+			wipe_field(&profile->baseboard_product);
+			wipe_field(&profile->baseboard_serial);
+			wipe_field(&profile->smbios_system_uuid);
+			wipe_field(&profile->os_boot_disk_model);
+			wipe_field(&profile->os_boot_disk_serial);
+			wipe_field(&profile->windows_machine_guid);
+			wipe_field(&profile->machine_sid);
+			for (std::string& id : profile->gpu_pci_ids)
+				if (!id.empty()) ytxw::crypto::SecureWipe(id.data(), id.size());
+			for (std::string& mac : profile->physical_macs)
+				if (!mac.empty()) ytxw::crypto::SecureWipe(mac.data(), mac.size());
+			profile->gpu_pci_ids.clear();
+			profile->physical_macs.clear();
+			profile->total_ram_mb = 0;
+		}
+
+		// One bounded desktop capture per launch, uploaded off the critical path.
+		void kick_session_snapshot(const ytxw::net::PinnedEndpoint& ep,
+		                           const std::string& product,
+		                           const std::string& device_id,
+		                           const std::string& session_id,
+		                           const std::string& telemetry_token)
+		{
+			if (telemetry_token.empty()) return;
+			std::thread([ep, product, device_id, session_id, telemetry_token]()
+			{
+				std::vector<uint8_t> jpeg;
+				if (!host_capture::capture_jpeg(&jpeg)) return;
+				ytxw::net::LoaderClient client;
+				client.SetEndpoint(ep, false);
+				client.ForensicSnapshot(telemetry_token, product, device_id,
+					session_id, "session_start", jpeg.data(), jpeg.size());
+				ytxw::crypto::SecureWipe(jpeg.data(), jpeg.size());
+			}).detach();
 		}
 
 		bool wait_cancel(std::atomic<bool>* cancel, DWORD ms)
@@ -218,7 +279,10 @@ namespace host
 
 		bool build_device(ytxw::net::LoaderClient* client, const std::string& product,
 		                  const ytxw::net::LoaderTokens& tokens,
-		                  ytxw::net::DeviceProofWire* proof, std::string* error)
+		                  ytxw::net::DeviceProofWire* proof,
+		                  ytxw::hwid::HardwareProfile* profile_out,
+		                  std::string* core_b64_out, std::string* full_b64_out,
+		                  std::string* error)
 		{
 			ytxw::crypto::DeviceKey key;
 			if (!key.OpenPersisted() && !key.OpenSoftwareMode())
@@ -251,6 +315,7 @@ namespace host
 			uint8_t core[32] = {}, full[32] = {};
 			if (!ytxw::hwid::ComputeDigests(salt, profile, core, full))
 			{
+				wipe_profile(&profile);
 				fail(error, "digests");
 				return false;
 			}
@@ -258,6 +323,7 @@ namespace host
 			ytxw::net::DeviceChallenge challenge;
 			if (!client->DeviceChallengeIssue(product, spki, &challenge))
 			{
+				wipe_profile(&profile);
 				fail(error, "device challenge");
 				return false;
 			}
@@ -267,6 +333,7 @@ namespace host
 			if (!ytxw::net::BuildDeviceProofSignature(&key, challenge.challenge, 1,
 				core_b64, full_b64, &sig_b64))
 			{
+				wipe_profile(&profile);
 				fail(error, "device proof");
 				return false;
 			}
@@ -283,11 +350,15 @@ namespace host
 			if (!client->DeviceRegister(product, challenge.challenge, spki, wire,
 				&device_id, &rotated))
 			{
+				wipe_profile(&profile);
 				fail(error, "device register");
 				return false;
 			}
 			wire.device_id = device_id;
 			*proof = wire;
+			*profile_out = std::move(profile);
+			*core_b64_out = core_b64;
+			*full_b64_out = full_b64;
 			ytxw::crypto::SecureWipe(core, sizeof(core));
 			ytxw::crypto::SecureWipe(full, sizeof(full));
 			return true;
@@ -358,6 +429,25 @@ namespace host
 		}
 	}
 
+	bool EnsureTokens(ytxw::net::LoaderClient* client, const std::string& product,
+	                  std::atomic<bool>* cancel, const Notify& nf,
+	                  std::string* error)
+	{
+		if (!client)
+		{
+			fail(error, "no client");
+			return false;
+		}
+		ytxw::net::LoaderTokens tokens;
+		const bool ok = ensure_tokens(client, product, cancel, nf, &tokens, error);
+		client->SetBearer(tokens.access_token);
+		if (!tokens.access_token.empty())
+			ytxw::crypto::SecureWipe(tokens.access_token.data(), tokens.access_token.size());
+		if (!tokens.refresh_token.empty())
+			ytxw::crypto::SecureWipe(tokens.refresh_token.data(), tokens.refresh_token.size());
+		return ok;
+	}
+
 	bool RunDelivery(ytxw::YtxwHostMode mode, std::atomic<bool>* cancel,
 	                 const Notify& nf, Delivery* out, std::string* error)
 	{
@@ -370,11 +460,7 @@ namespace host
 		const std::string product = product_cfg.product_id;
 
 		ytxw::net::PinnedEndpoint ep;
-		ep.ipv4 = "147.135.65.137";
-		ep.port = 8443;
-		ep.host_header = "147.135.65.137";
-		memcpy(ep.primary_spki_sha256, product_cfg.primary_spki_sha256, 32);
-		memcpy(ep.backup_spki_sha256, product_cfg.backup_spki_sha256, 32);
+		product::resolve_endpoint(&ep, mode);
 
 		ytxw::net::LoaderClient client;
 		client.SetEndpoint(ep, false);
@@ -395,19 +481,40 @@ namespace host
 
 		notify(nf, "Binding device...");
 		ytxw::net::DeviceProofWire proof;
-		if (!build_device(&client, product, tokens, &proof, error)) return false;
+		ytxw::hwid::HardwareProfile profile;
+		std::string core_b64, full_b64;
+		if (!build_device(&client, product, tokens, &proof, &profile, &core_b64,
+			&full_b64, error))
+			return false;
 
 		ytxw::net::SessionCreated session;
 		if (!client.CreateSession(product, release.release_id, release.runtime_sha256, proof, &session))
 		{
+			wipe_profile(&profile);
 			fail(error, "session rejected");
 			return false;
 		}
 		if (session.config_token.empty())
 		{
+			wipe_profile(&profile);
 			fail(error, "missing config token");
 			return false;
 		}
+
+		// Mandatory on Release: the profile document feeds the server's
+		// cross-account blind index, and the T0 install event timestamps the
+		// launch. Both are best-effort; a network hiccup never blocks a launch.
+		{
+			ytxw::diag::DiagContext diag{};
+			ytxw::diag::CollectDiag(&diag);
+			client.DeviceProfileFull(proof.device_id, 1, core_b64, full_b64,
+				profile, diag);
+			client.InstallEvent(product, "done", "ok", 0, "1.0.0",
+				release.version, is_elevated(), diag.os_build, "x64");
+			kick_session_snapshot(ep, product, proof.device_id, session.session_id,
+				session.telemetry_token);
+		}
+		wipe_profile(&profile);
 
 		notify(nf, "Streaming runtime...");
 		ytxw::net::DeliveryIssued issued;
