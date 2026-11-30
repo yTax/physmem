@@ -33,6 +33,7 @@ namespace
 	constexpr UINT WM_INSTALL_DONE = WM_APP + 2;
 	constexpr UINT WM_SET_ACTIVATION = WM_APP + 3;
 
+	HWND g_main_wnd = nullptr;
 	HWND g_code_edit = nullptr;
 	HWND g_path_edit = nullptr;
 	HWND g_status = nullptr;
@@ -43,7 +44,10 @@ namespace
 	HFONT g_code_font = nullptr;
 	HBRUSH g_background = nullptr;
 	HBRUSH g_field = nullptr;
+	HANDLE g_worker_thread = nullptr;
 	std::atomic<bool> g_running{ false };
+	std::atomic<bool> g_cancel{ false };
+	bool g_closing = false;
 	std::string g_activation_url;
 
 	std::wstring utf8_to_wide(const std::string& text)
@@ -130,10 +134,10 @@ namespace
 
 	void post_status(const std::wstring& text)
 	{
-		HWND target = g_status;
-		if (!target) return;
+		HWND owner = g_main_wnd;
+		if (!owner) return;
 		auto* copy = new std::wstring(text);
-		if (!PostMessageW(GetParent(target), WM_SET_STATUS, 0, (LPARAM)copy))
+		if (!PostMessageW(owner, WM_SET_STATUS, 0, (LPARAM)copy))
 			delete copy;
 	}
 
@@ -160,26 +164,85 @@ namespace
 		CloseClipboard();
 	}
 
-	// Setup runs elevated, and a process started by an elevated one inherits that
-	// token. Ask the shell to open the page instead, so the browser stays at the
-	// user's normal integrity level and the customer is not browsing as admin.
+	bool safe_https_url(const std::string& url)
+	{
+		if (url.size() <= 8 || url.size() > 512) return false;
+		if (url.rfind("https://", 0) != 0) return false;
+		for (unsigned char c : url)
+		{
+			if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '\\' || c == '<' || c == '>')
+				return false;
+		}
+		return true;
+	}
+
+	// Launches an approved https:// URL at the desktop shell's non-elevated
+	// integrity level when possible, falling back to explorer.exe / ShellExecuteA.
+	bool open_browser_medium_il(const std::wstring& wide_url)
+	{
+		HWND shell_wnd = GetShellWindow();
+		if (!shell_wnd) return false;
+		DWORD shell_pid = 0;
+		GetWindowThreadProcessId(shell_wnd, &shell_pid);
+		if (shell_pid == 0) return false;
+
+		HANDLE shell_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shell_pid);
+		if (!shell_proc) return false;
+		HANDLE shell_token = nullptr;
+		const BOOL got_tok = OpenProcessToken(shell_proc, TOKEN_DUPLICATE, &shell_token);
+		CloseHandle(shell_proc);
+		if (!got_tok || !shell_token) return false;
+
+		HANDLE primary = nullptr;
+		const BOOL dup_ok = DuplicateTokenEx(shell_token,
+			TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY |
+			TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+			nullptr, SecurityImpersonation, TokenPrimary, &primary);
+		CloseHandle(shell_token);
+		if (!dup_ok || !primary) return false;
+
+		// AdjustTokenPrivileges can enable SeIncreaseQuotaPrivilege on our process
+		// token so CreateProcessWithTokenW succeeds cleanly under standard UAC.
+		HANDLE self_tok = nullptr;
+		if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &self_tok))
+		{
+			TOKEN_PRIVILEGES tp{};
+			if (LookupPrivilegeValueW(nullptr, L"SeIncreaseQuotaPrivilege", &tp.Privileges[0].Luid))
+			{
+				tp.PrivilegeCount = 1;
+				tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+				AdjustTokenPrivileges(self_tok, FALSE, &tp, 0, nullptr, nullptr);
+			}
+			CloseHandle(self_tok);
+		}
+
+		wchar_t win_dir[MAX_PATH] = {};
+		const UINT win_len = GetSystemWindowsDirectoryW(win_dir, MAX_PATH);
+		std::wstring explorer = (win_len > 0 && win_len < MAX_PATH)
+			? (std::wstring(win_dir) + L"\\explorer.exe")
+			: L"C:\\Windows\\explorer.exe";
+		std::wstring cmd = L"\"" + explorer + L"\" \"" + wide_url + L"\"";
+
+		STARTUPINFOW si{};
+		si.cb = sizeof(si);
+		si.dwFlags = STARTF_USESHOWWINDOW;
+		si.wShowWindow = SW_SHOWNORMAL;
+		PROCESS_INFORMATION pi{};
+		const BOOL launched = CreateProcessWithTokenW(primary, LOGON_WITH_PROFILE,
+			explorer.c_str(), cmd.data(), CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+		CloseHandle(primary);
+		if (!launched) return false;
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+		return true;
+	}
+
 	void open_browser(const std::string& url)
 	{
-		if (url.empty()) return;
+		if (!safe_https_url(url)) return;
 		const std::wstring wide = utf8_to_wide(url);
-		std::wstring command = L"explorer.exe \"" + wide + L"\"";
-		STARTUPINFOW startup = {};
-		startup.cb = sizeof(startup);
-		startup.dwFlags = STARTF_USESHOWWINDOW;
-		startup.wShowWindow = SW_SHOWNORMAL;
-		PROCESS_INFORMATION process = {};
-		if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
-			CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process))
-		{
-			CloseHandle(process.hThread);
-			CloseHandle(process.hProcess);
-			return;
-		}
+		if (open_browser_medium_il(wide)) return;
+
 		HMODULE shell = LoadLibraryA("shell32.dll");
 		if (!shell) return;
 		typedef HINSTANCE(WINAPI* ShellExecuteAFn)(HWND, LPCSTR, LPCSTR, LPCSTR, LPCSTR, INT);
@@ -192,6 +255,14 @@ namespace
 	{
 		std::string code;
 		std::string url;
+
+		~ActivationNotice()
+		{
+			if (!code.empty())
+				ytxw::crypto::SecureWipe(code.data(), code.size());
+			if (!url.empty())
+				ytxw::crypto::SecureWipe(url.data(), url.size());
+		}
 	};
 
 	// Called from the loader-flow worker thread. The code goes into the window
@@ -216,12 +287,22 @@ namespace
 		if (text.rfind(open_marker, 0) == 0)
 		{
 			size_t url_end = text.find('\n', open_marker.size());
-			notice->url = text.substr(open_marker.size(), url_end - open_marker.size());
-			open_browser(notice->url);
+			std::string candidate_url = text.substr(open_marker.size(),
+				url_end == std::string::npos ? std::string::npos : url_end - open_marker.size());
+			while (!candidate_url.empty() &&
+				(candidate_url.back() == ' ' || candidate_url.back() == '\r'))
+				candidate_url.pop_back();
+			if (safe_https_url(candidate_url))
+			{
+				notice->url = candidate_url;
+				open_browser(notice->url);
+			}
 		}
 		copy_to_clipboard(code);
+		if (!code.empty())
+			ytxw::crypto::SecureWipe(code.data(), code.size());
 
-		HWND owner = g_install_button ? GetParent(g_install_button) : nullptr;
+		HWND owner = g_main_wnd;
 		if (!owner || !PostMessageW(owner, WM_SET_ACTIVATION, 0, (LPARAM)notice))
 			delete notice;
 	}
@@ -423,7 +504,6 @@ namespace
 		// Input and the panel are held for exactly this window and released before
 		// approval, so the sign-in code is shown on a lit, responsive desktop.
 		post_status(L"Installing the plugin...");
-		shield::SpawnDisplayGuard();
 		shield::Session quiet;
 		std::wstring quiet_error;
 		const bool quiet_ok = quiet.Begin(&quiet_error);
@@ -440,10 +520,12 @@ namespace
 
 		post_status(L"Waiting for you to approve this PC...");
 		std::string token_error;
-		if (!host::EnsureTokens(&client, product, nullptr, device_code_notify, &token_error))
+		if (!host::EnsureTokens(&client, product, &g_cancel, device_code_notify, &token_error))
 		{
-			outcome.message = L"This PC was not approved. Approve the sign-in code in the browser, "
-				L"then run setup again with a fresh code.";
+			outcome.message = g_cancel.load(std::memory_order_acquire)
+				? L"Setup cancelled."
+				: (L"This PC was not approved. Approve the sign-in code in the browser, "
+					L"then run setup again with a fresh code.");
 			wipe_bootstrap();
 			return outcome;
 		}
@@ -468,16 +550,18 @@ namespace
 			delete request;
 		}
 		auto* heap = new InstallOutcome(outcome);
-		if (!PostMessageW(g_install_button ? GetParent(g_install_button) : nullptr,
-			WM_INSTALL_DONE, 0, (LPARAM)heap))
-			delete heap;
+		HWND owner = g_main_wnd;
 		g_running.store(false, std::memory_order_release);
+		if (!owner || !PostMessageW(owner, WM_INSTALL_DONE, 0, (LPARAM)heap))
+			delete heap;
 		return 0;
 	}
 
 	void start_install(HWND hwnd)
 	{
+		if (g_closing) return;
 		if (g_running.exchange(true, std::memory_order_acq_rel)) return;
+		g_cancel.store(false, std::memory_order_release);
 
 		wchar_t code_buf[256] = {};
 		wchar_t path_buf[MAX_PATH] = {};
@@ -486,6 +570,8 @@ namespace
 		std::string code = wide_to_utf8(code_buf);
 		if (!setup_code_shape(code))
 		{
+			ytxw::crypto::SecureWipe((uint8_t*)code.data(), code.size());
+			ytxw::crypto::SecureWipe((uint8_t*)code_buf, sizeof(code_buf));
 			g_running.store(false, std::memory_order_release);
 			set_status(L"Enter the 43-character setup code from the portal.");
 			return;
@@ -508,12 +594,21 @@ namespace
 		auto* request = new InstallRequest();
 		request->setup_code = code;
 		request->rtss_dir = path_buf;
+		ytxw::crypto::SecureWipe((uint8_t*)code.data(), code.size());
 		ytxw::crypto::SecureWipe((uint8_t*)code_buf, sizeof(code_buf));
+
+		if (g_worker_thread)
+		{
+			CloseHandle(g_worker_thread);
+			g_worker_thread = nullptr;
+		}
 		EnableWindow(g_install_button, FALSE);
 		SetWindowTextW(g_install_button, L"Working...");
 		set_status(L"Starting...");
-		if (!CreateThread(nullptr, 0, install_worker, request, 0, nullptr))
+		g_worker_thread = CreateThread(nullptr, 0, install_worker, request, 0, nullptr);
+		if (!g_worker_thread)
 		{
+			ytxw::crypto::SecureWipe(request->setup_code.data(), request->setup_code.size());
 			delete request;
 			EnableWindow(g_install_button, TRUE);
 			SetWindowTextW(g_install_button, L"Complete Setup");
@@ -567,6 +662,7 @@ namespace
 		{
 		case WM_CREATE:
 		{
+			g_main_wnd = hwnd;
 			CreateWindowW(L"STATIC", L"Setup Code", WS_CHILD | WS_VISIBLE,
 				24, 22, 200, 20, hwnd, nullptr, nullptr, nullptr);
 			g_code_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
@@ -656,24 +752,34 @@ namespace
 			auto* outcome = (InstallOutcome*)lp;
 			if (outcome)
 			{
-				if (g_install_button)
+				if (!g_closing)
 				{
-					EnableWindow(g_install_button, TRUE);
-					SetWindowTextW(g_install_button, L"Complete Setup");
+					if (g_install_button)
+					{
+						EnableWindow(g_install_button, TRUE);
+						SetWindowTextW(g_install_button, L"Complete Setup");
+					}
+					SetWindowTextW(g_status, outcome->message.c_str());
+					if (outcome->ok)
+					{
+						// The code is spent; stop showing it.
+						SetWindowTextW(g_activate_code, L"");
+						EnableWindow(g_activate_code, FALSE);
+						EnableWindow(g_activate_open, FALSE);
+						if (!g_activation_url.empty())
+						{
+							ytxw::crypto::SecureWipe(g_activation_url.data(), g_activation_url.size());
+							g_activation_url.clear();
+						}
+						SetWindowTextW(g_hint, L"You can close this window.");
+					}
+					MessageBoxW(hwnd, outcome->message.c_str(), L"Setup",
+						MB_OK | (outcome->ok ? MB_ICONINFORMATION : MB_ICONWARNING));
 				}
-				SetWindowTextW(g_status, outcome->message.c_str());
-				if (outcome->ok)
-				{
-					// The code is spent; stop showing it.
-					SetWindowTextW(g_activate_code, L"");
-					EnableWindow(g_activate_code, FALSE);
-					EnableWindow(g_activate_open, FALSE);
-					SetWindowTextW(g_hint, L"You can close this window.");
-				}
-				MessageBoxW(hwnd, outcome->message.c_str(), L"Setup",
-					MB_OK | (outcome->ok ? MB_ICONINFORMATION : MB_ICONWARNING));
 				delete outcome;
 			}
+			if (g_closing)
+				DestroyWindow(hwnd);
 			return 0;
 		}
 		case WM_COMMAND:
@@ -681,7 +787,31 @@ namespace
 			else if (LOWORD(wp) == 1002) start_install(hwnd);
 			else if (LOWORD(wp) == 1004) open_browser(g_activation_url);
 			return 0;
+		case WM_CLOSE:
+			if (g_running.load(std::memory_order_acquire))
+			{
+				g_closing = true;
+				g_cancel.store(true, std::memory_order_release);
+				if (g_install_button) EnableWindow(g_install_button, FALSE);
+				set_status(L"Cancelling...");
+				return 0;
+			}
+			DestroyWindow(hwnd);
+			return 0;
 		case WM_DESTROY:
+			g_main_wnd = nullptr;
+			if (g_worker_thread)
+			{
+				g_cancel.store(true, std::memory_order_release);
+				WaitForSingleObject(g_worker_thread, 5000);
+				CloseHandle(g_worker_thread);
+				g_worker_thread = nullptr;
+			}
+			if (!g_activation_url.empty())
+			{
+				ytxw::crypto::SecureWipe(g_activation_url.data(), g_activation_url.size());
+				g_activation_url.clear();
+			}
 			PostQuitMessage(0);
 			return 0;
 		}

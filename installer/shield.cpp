@@ -4,8 +4,8 @@
 //
 // Deliberately narrow and fully reversible. No service start type is touched and
 // no security product is disabled, so the scanners return on their own schedule
-// and a reboot is never required. The panel is woken before input is released,
-// and a detached child wakes it too if this process dies mid-copy.
+// and a reboot is never required. A scoped watchdog child restores the panel on
+// an unexpected exit or timeout and exits quietly as soon as Restore() runs.
 #include "shield.h"
 
 #include <windows.h>
@@ -32,6 +32,13 @@ namespace shield
 			L"WSearch",
 		};
 
+		std::wstring guard_done_event_name(DWORD pid)
+		{
+			wchar_t buf[64] = {};
+			swprintf_s(buf, L"Local\\UtilitySetupDone_%lu", (unsigned long)pid);
+			return buf;
+		}
+
 		bool process_running(const wchar_t* wanted)
 		{
 			HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -54,29 +61,76 @@ namespace shield
 			return found;
 		}
 
-		DWORD WINAPI input_guard(LPVOID param)
+		bool query_monitor_on()
 		{
-			HANDLE* pair = (HANDLE*)param; // [0] armed, [1] release
-			const BOOL blocked = BlockInput(TRUE);
-			SetEvent(pair[0]); // armed, or failed; the caller reads which
-			if (blocked)
-			{
-				// Separate manual-reset event: the armed signal above is already
-				// set, so waiting on it would return at once and drop the block.
-				WaitForSingleObject(pair[1], INFINITE);
-				Sleep(60);
-				BlockInput(FALSE);
-			}
-			return 0;
+			HANDLE device = CreateFileW(L"\\\\.\\LCD", GENERIC_READ,
+				FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+			if (device == INVALID_HANDLE_VALUE) return true;
+			BOOL on = TRUE;
+			const bool ok = GetDevicePowerState(device, &on) != FALSE;
+			CloseHandle(device);
+			return ok ? on != FALSE : true;
 		}
 
 		// SC_MONITORPOWER: 2 = off, -1 = on. Broadcast, because a single window
 		// can be owned by a fullscreen app that ignores it.
 		void monitor_power(LPARAM state)
 		{
+			DWORD_PTR result = 0;
 			SendMessageTimeoutW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER,
-				state, SMTO_ABORTIFHUNG | SMTO_BLOCK, 4000, nullptr);
+				state, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &result);
 		}
+
+		struct GuardContext
+		{
+			HANDLE armed = nullptr;
+			HANDLE release = nullptr;
+			volatile LONG blocked = 0;
+		};
+
+		DWORD WINAPI input_guard(LPVOID param)
+		{
+			GuardContext* ctx = (GuardContext*)param;
+			const BOOL ok = BlockInput(TRUE);
+			InterlockedExchange(&ctx->blocked, ok ? 1 : 0);
+			SetEvent(ctx->armed);
+			if (ok)
+			{
+				// Separate manual-reset event: armed is already set, so waiting
+				// on it would return at once and drop the block.
+				WaitForSingleObject(ctx->release, INFINITE);
+				Sleep(40);
+				BlockInput(FALSE);
+			}
+			return 0;
+		}
+
+		bool spawn_guard_child()
+		{
+			wchar_t self[MAX_PATH] = {};
+			if (GetModuleFileNameW(nullptr, self, MAX_PATH) == 0) return false;
+
+			wchar_t command[MAX_PATH + 64] = {};
+			swprintf_s(command, L"\"%s\" %s %lu", self, kGuardArg,
+				(unsigned long)GetCurrentProcessId());
+
+			STARTUPINFOW startup = {};
+			startup.cb = sizeof(startup);
+			startup.dwFlags = STARTF_USESHOWWINDOW;
+			startup.wShowWindow = SW_HIDE;
+			PROCESS_INFORMATION process = {};
+			if (!CreateProcessW(nullptr, command, nullptr, nullptr, FALSE,
+				CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process))
+				return false;
+			CloseHandle(process.hThread);
+			CloseHandle(process.hProcess);
+			return true;
+		}
+	}
+
+	Session::~Session()
+	{
+		Restore();
 	}
 
 	bool RtssRunning()
@@ -123,116 +177,163 @@ namespace shield
 	{
 		if (active_) return true;
 
-		// Two events, heap-owned so the guard thread can outlive this frame:
-		// "armed" tells the caller BlockInput returned, "release" holds the guard
-		// until Restore. Sharing one manual-reset event would let the guard fall
-		// straight through and unblock immediately.
-		HANDLE* pair = new HANDLE[2]();
-		pair[0] = CreateEventW(nullptr, TRUE, FALSE, nullptr); // armed
-		pair[1] = CreateEventW(nullptr, TRUE, FALSE, nullptr); // release
-		if (!pair[0] || !pair[1])
+		// Create the scoped done event before spawning the child so the child
+		// can open it immediately and exit cleanly when Restore() signals it.
+		const std::wstring done_name = guard_done_event_name(GetCurrentProcessId());
+		HANDLE done_ev = CreateEventW(nullptr, TRUE, FALSE, done_name.c_str());
+		if (done_ev)
 		{
-			if (pair[0]) CloseHandle(pair[0]);
-			if (pair[1]) CloseHandle(pair[1]);
-			delete[] pair;
+			ResetEvent(done_ev);
+			spawn_guard_child();
+			guard_done_ = (void*)done_ev;
+		}
+
+		GuardContext* ctx = new GuardContext();
+		ctx->armed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		ctx->release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		if (!ctx->armed || !ctx->release)
+		{
+			if (ctx->armed) CloseHandle(ctx->armed);
+			if (ctx->release) CloseHandle(ctx->release);
+			delete ctx;
+			if (guard_done_)
+			{
+				SetEvent((HANDLE)guard_done_);
+				CloseHandle((HANDLE)guard_done_);
+				guard_done_ = nullptr;
+			}
 			if (error) *error = L"Could not prepare the input lock.";
 			return false;
 		}
-		HANDLE thread = CreateThread(nullptr, 64 * 1024, input_guard, pair, 0, nullptr);
+
+		HANDLE thread = CreateThread(nullptr, 64 * 1024, input_guard, ctx, 0, nullptr);
 		if (!thread)
 		{
-			CloseHandle(pair[0]);
-			CloseHandle(pair[1]);
-			delete[] pair;
+			CloseHandle(ctx->armed);
+			CloseHandle(ctx->release);
+			delete ctx;
+			if (guard_done_)
+			{
+				SetEvent((HANDLE)guard_done_);
+				CloseHandle((HANDLE)guard_done_);
+				guard_done_ = nullptr;
+			}
 			if (error) *error = L"Could not start the input lock.";
 			return false;
 		}
-		// If BlockInput is slow or already held elsewhere, release immediately so
-		// no exit path leaves input stuck.
-		if (WaitForSingleObject(pair[0], 4000) != WAIT_OBJECT_0)
+
+		// If BlockInput is slow or hung inside win32k, signal release and wait
+		// for the thread. Only free ctx if the thread actually exited — freeing
+		// while a hung worker is still alive would cause a use-after-free when
+		// it eventually wakes.
+		if (WaitForSingleObject(ctx->armed, 4000) != WAIT_OBJECT_0)
 		{
-			SetEvent(pair[1]);
-			WaitForSingleObject(thread, 2000);
+			SetEvent(ctx->release);
+			const bool exited = WaitForSingleObject(thread, 2000) == WAIT_OBJECT_0;
 			CloseHandle(thread);
-			CloseHandle(pair[0]);
-			CloseHandle(pair[1]);
-			delete[] pair;
+			if (exited)
+			{
+				CloseHandle(ctx->armed);
+				CloseHandle(ctx->release);
+				delete ctx;
+			}
+			if (guard_done_)
+			{
+				SetEvent((HANDLE)guard_done_);
+				CloseHandle((HANDLE)guard_done_);
+				guard_done_ = nullptr;
+			}
 			if (error) *error = L"The input lock did not engage. Close other installers and try again.";
 			return false;
 		}
+
 		input_thread_ = (void*)thread;
-		events_ = (void*)pair;
+		events_ = (void*)ctx;
 		active_ = true;
 
-		// Only after the input lock is confirmed. If BlockInput failed above we
-		// bail out before touching the display, so there is nothing to wake.
-		monitor_power(2);
-		display_off_ = true;
+		// Only blank when the panel is currently lit and input lock succeeded.
+		display_was_on_ = query_monitor_on();
+		if (display_was_on_ && InterlockedCompareExchange(&ctx->blocked, 0, 0) != 0)
+		{
+			monitor_power(2);
+			display_off_ = true;
+		}
 		return true;
 	}
 
 	void Session::Restore()
 	{
-		// Wake first: this is the one call that must not be skipped, and it must
-		// land before input returns so the customer sees a lit screen the moment
-		// the mouse works again.
+		// Wake the display first so the screen is lit the moment input returns.
 		if (display_off_)
 		{
-			monitor_power((LPARAM)-1);
+			if (display_was_on_)
+				monitor_power((LPARAM)-1);
 			display_off_ = false;
 		}
-		HANDLE* pair = (HANDLE*)events_;
-		if (active_ && pair)
+
+		GuardContext* ctx = (GuardContext*)events_;
+		bool thread_exited = true;
+		if (active_ && ctx)
 		{
-			SetEvent(pair[1]);
+			SetEvent(ctx->release);
 			if (input_thread_)
-				WaitForSingleObject((HANDLE)input_thread_, 3000);
+				thread_exited = WaitForSingleObject((HANDLE)input_thread_, 3000) == WAIT_OBJECT_0;
 		}
 		if (input_thread_) CloseHandle((HANDLE)input_thread_);
-		if (pair)
+		if (ctx && thread_exited)
 		{
-			CloseHandle(pair[0]);
-			CloseHandle(pair[1]);
-			delete[] pair;
+			CloseHandle(ctx->armed);
+			CloseHandle(ctx->release);
+			delete ctx;
 		}
 		input_thread_ = nullptr;
 		events_ = nullptr;
 		active_ = false;
-	}
 
-	bool SpawnDisplayGuard()
-	{
-		wchar_t self[MAX_PATH] = {};
-		if (GetModuleFileNameW(nullptr, self, MAX_PATH) == 0) return false;
-
-		wchar_t command[MAX_PATH + 64] = {};
-		swprintf_s(command, L"\"%s\" %s %lu", self, kGuardArg,
-			(unsigned long)GetCurrentProcessId());
-
-		STARTUPINFOW startup = {};
-		startup.cb = sizeof(startup);
-		startup.dwFlags = STARTF_USESHOWWINDOW;
-		startup.wShowWindow = SW_HIDE;
-		PROCESS_INFORMATION process = {};
-		if (!CreateProcessW(nullptr, command, nullptr, nullptr, FALSE,
-			CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process))
-			return false;
-		CloseHandle(process.hThread);
-		CloseHandle(process.hProcess);
-		return true;
+		// Tell the watchdog child that normal restore finished so it exits
+		// right away instead of outliving the copy phase.
+		if (guard_done_)
+		{
+			SetEvent((HANDLE)guard_done_);
+			CloseHandle((HANDLE)guard_done_);
+			guard_done_ = nullptr;
+		}
 	}
 
 	int RunDisplayGuard(unsigned long parent_pid)
 	{
-		HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, parent_pid);
+		const std::wstring done_name = guard_done_event_name((DWORD)parent_pid);
+		HANDLE done_ev = OpenEventW(SYNCHRONIZE, FALSE, done_name.c_str());
+		HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)parent_pid);
+
+		HANDLE handles[2] = {};
+		DWORD count = 0;
+		DWORD done_index = 0xFFFFFFFFu;
+		if (done_ev)
+		{
+			done_index = count;
+			handles[count++] = done_ev;
+		}
 		if (parent)
 		{
-			WaitForSingleObject(parent, INFINITE);
-			CloseHandle(parent);
+			handles[count++] = parent;
 		}
-		// This process only exists because the installer may end without running
-		// Restore(). One wake-up is a no-op when the panel was never blanked.
-		monitor_power((LPARAM)-1);
+
+		bool clean_done = false;
+		if (count > 0)
+		{
+			// 30-second ceiling: if the copy phase hangs without exiting or
+			// signalling done, wake the display anyway.
+			const DWORD wait = WaitForMultipleObjects(count, handles, FALSE, 30000);
+			if (done_index != 0xFFFFFFFFu && wait == WAIT_OBJECT_0 + done_index)
+				clean_done = true;
+		}
+
+		if (!clean_done)
+			monitor_power((LPARAM)-1);
+
+		if (done_ev) CloseHandle(done_ev);
+		if (parent) CloseHandle(parent);
 		return 0;
 	}
 }

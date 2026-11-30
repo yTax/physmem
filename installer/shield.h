@@ -4,12 +4,13 @@
 
 // Quiet window around the privileged plugin copy.
 //
-// Narrow and fully reversible. The background scanners that hold handles on new
+// Narrow and fully reversible. Background scanners that hold handles on new
 // binaries are paused (start types untouched, so Windows restores them on its
 // own schedule), the keyboard and mouse are held so a stray click cannot break
-// the write, and the panel is blanked for the copy only. Everything is released
-// before the sign-in code is displayed, so the customer is never asked to read a
-// code off a dark screen.
+// the write, and the panel is blanked for the copy only when it was already on.
+// A short-lived child process watches this phase and restores both input and
+// display if the installer crashes or is killed mid-write, then exits cleanly
+// as soon as Restore() completes.
 namespace shield
 {
 	bool RtssRunning();
@@ -18,10 +19,16 @@ namespace shield
 	// Returns a short human summary for the completion screen.
 	std::wstring QuietScanners();
 
-	// Holds input, blanks the display, and wakes it again on Restore(). Pair the
-	// two on every path; the constructor does nothing on its own.
+	// Spawns the scoped display/input watchdog, holds input, and blanks the
+	// display (if on). Pair Begin() with Restore() on every path; Restore() is
+	// also called by the destructor if still active.
 	struct Session
 	{
+		Session() = default;
+		~Session();
+		Session(const Session&) = delete;
+		Session& operator=(const Session&) = delete;
+
 		bool Begin(std::wstring* error);
 		void Restore();
 
@@ -29,17 +36,12 @@ namespace shield
 
 	private:
 		void* input_thread_ = nullptr;
-		// HANDLE[2]: index 0 = armed, index 1 = release. Heap-owned because the
-		// guard thread keeps using it after Begin returns.
 		void* events_ = nullptr;
+		void* guard_done_ = nullptr;
 		bool active_ = false;
 		bool display_off_ = false;
+		bool display_was_on_ = true;
 	};
-
-	// Detached child that wakes the display if this process dies mid-copy. It
-	// only ever turns the panel on, so running it when nothing was blanked is
-	// harmless. Call before Session::Begin.
-	bool SpawnDisplayGuard();
 
 	// Child entry point: "--display-guard <pid>".
 	int RunDisplayGuard(unsigned long parent_pid);
