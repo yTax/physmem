@@ -27,7 +27,7 @@ $configure | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
 
 $buildLog = & cmake --build $build --config Release --target `
-    rtss-stub stage1-loader titan-runtime standalone-loader rtss_map_smoke -- /m /v:m 2>&1
+    rtss-stub stage1-loader titan-runtime standalone-loader installer rtss_map_smoke -- /m /v:m 2>&1
 $buildLog | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "build-release failed" }
 
@@ -36,7 +36,8 @@ $runtime = Join-Path $bin "titan-runtime.dll"
 $stub = Join-Path $bin "rtss-stub.dll"
 $stage1 = Join-Path $bin "stage1-loader.dll"
 $loader = Join-Path $bin "TitanLoader.exe"
-foreach ($p in @($runtime, $stub, $stage1, $loader)) {
+$setup = Join-Path $bin "LoaderSetup.exe"
+foreach ($p in @($runtime, $stub, $stage1, $loader, $setup)) {
     if (-not (Test-Path $p)) { throw "missing artifact $p" }
 }
 
