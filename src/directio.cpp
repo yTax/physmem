@@ -1,4 +1,6 @@
-﻿#include "tb/directio.h"
+﻿#define _CRT_RAND_S
+#include <stdlib.h>
+#include "tb/directio.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -154,5 +156,6 @@ bool DirectIo::Write(uint64_t physical_address, const void* src, uint32_t length
 }
 
 } // namespace tb
+
 
 
