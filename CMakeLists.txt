@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+﻿cmake_minimum_required(VERSION 3.25)
 project(titan-bypass LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -30,6 +30,7 @@ add_library(tb STATIC
     src/phys.cpp
     src/proc.cpp
     src/hygiene.cpp
+    src/directio.cpp
     ${TB_EMBED_SRC}
 )
 target_include_directories(tb PUBLIC include)
@@ -44,6 +45,8 @@ endif()
 if(TB_TOOLS)
     add_executable(tbcli tools/tbcli.cpp)
     target_link_libraries(tbcli PRIVATE tb)
+    add_executable(tbmap tools/tbmap.cpp)
+    target_link_libraries(tbmap PRIVATE tb)
 endif()
 
 if(TB_TESTS)
@@ -51,3 +54,4 @@ if(TB_TESTS)
     add_executable(tbmock tests/tbmock.cpp)
     target_link_libraries(tbmock PRIVATE tb)
 endif()
+

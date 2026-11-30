@@ -1,4 +1,4 @@
-# titan-bypass
+﻿# titan-bypass
 
 Kernel read/write backend for the Titan external. One signed driver, no
 service left in the SCM, no file left on disk, no kernel code of ours.
@@ -35,7 +35,7 @@ scripts/embed.py       turns the driver image into an obfuscated blob
    0.5 s (~1.7M entries, ~27 MB). No CR3, no page-table reads, no per-build
    offsets.
 3. **Access.** Reads and writes go straight to physical memory through the
-   driver: 4 KB per IOCTL, ~1 µs per call. Nothing opens the game process for
+   driver: 4 KB per IOCTL, ~1 Âµs per call. Nothing opens the game process for
    `PROCESS_VM_READ`, so ObRegisterCallbacks has nothing to strip.
 
 The loader never unloads the driver. It lives until reboot, which is also what
@@ -87,3 +87,31 @@ tbmock.exe --keep     # development: keeps the service key so sc stop works
 - The device object keeps the name the driver shipped with. Renaming it in
   memory is the path that crashed a test box (`0x7E` on unload); it stays out
   until it can be tested in a VM.
+
+## DirectIO backend (page tables)
+
+`tb::DirectIo` drives `DirectIo64.sys` (PassMark, SHA-256
+`b147a26d...7841b4a`, dual-signed including Microsoft WHCP). It maps
+`\Device\PhysicalMemory` with `ZwMapViewOfSection`, so unlike ALSysIO it can
+read page-table pages.
+
+- device name comes from the service name (`\Device\%ws`), so a random service
+  gives a random device and no fixed name to find
+- `0x8011E044` map one page: `{u64 section; u64 ios; u64 mdl; u32 size;
+  u64 physical; u64 mapped_va; u8 writeable; u8 mac[16]}` (0x3D bytes)
+- `0x8011E048` unmap, same request
+- writes need the hard-coded MD5 tag and a vendor-ID check; reads do not
+
+Verified end to end on 25H2 with HVCI running:
+
+```
+service=e6lf5rel
+low1m nonzero bytes=263695
+stub at 1000 jmp=100064de9 target=fffff805868a9560 cr3=1ae000
+cr3=1ae000
+ntoskrnl va=fffff80586200000
+levels=4 pa=11c000000 mz=5a4d
+```
+
+That is the exact translation primitive: low-stub CR3, 4-level walk, kernel
+base resolved to its physical page and the page starts with `MZ`.

@@ -1,0 +1,145 @@
+﻿#include "tb/directio.h"
+
+#include <cstring>
+
+#include <winsvc.h>
+
+#include "tb/driver.h" // RandomStem
+
+namespace tb {
+namespace {
+
+constexpr DWORD kIoctlMap = 0x8011E044;
+constexpr DWORD kIoctlUnmap = 0x8011E048;
+
+constexpr uint64_t kPageMask = ~0xFFFull;
+
+} // namespace
+
+DirectIo::~DirectIo() {
+    if (device_ != INVALID_HANDLE_VALUE) CloseHandle(device_);
+}
+
+bool DirectIo::Load(const std::wstring& image_path) {
+    if (device_ != INVALID_HANDLE_VALUE) return true;
+    if (GetFileAttributesW(image_path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+
+    service_ = RandomStem(8);
+
+    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
+    if (!manager) return false;
+
+    std::wstring nt_path = L"\\??\\" + image_path;
+    SC_HANDLE service = CreateServiceW(
+        manager, service_.c_str(), service_.c_str(), SERVICE_START | SERVICE_STOP | DELETE,
+        SERVICE_KERNEL_DRIVER, SERVICE_DEMAND_START, SERVICE_ERROR_IGNORE, nt_path.c_str(),
+        nullptr, nullptr, nullptr, nullptr, nullptr);
+    if (!service) {
+        CloseServiceHandle(manager);
+        return false;
+    }
+
+    bool started = StartServiceW(service, 0, nullptr) != FALSE ||
+                   GetLastError() == ERROR_SERVICE_ALREADY_RUNNING;
+    CloseServiceHandle(service);
+    CloseServiceHandle(manager);
+    if (!started) return false;
+
+    std::wstring path = L"\\\\.\\" + service_;
+    device_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    return device_ != INVALID_HANDLE_VALUE;
+}
+
+bool DirectIo::Attach(const std::wstring& service_name) {
+    service_ = service_name;
+    std::wstring path = L"\\\\.\\" + service_;
+    device_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    return device_ != INVALID_HANDLE_VALUE;
+}
+
+bool DirectIo::Stop() {
+    if (device_ != INVALID_HANDLE_VALUE) {
+        CloseHandle(device_);
+        device_ = INVALID_HANDLE_VALUE;
+    }
+    if (service_.empty()) return true;
+
+    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!manager) return false;
+    SC_HANDLE service = OpenServiceW(manager, service_.c_str(), SERVICE_STOP | DELETE);
+    bool ok = true;
+    if (service) {
+        SERVICE_STATUS status = {};
+        ControlService(service, SERVICE_CONTROL_STOP, &status);
+        ok = DeleteService(service) != FALSE;
+        CloseServiceHandle(service);
+    }
+    CloseServiceHandle(manager);
+    return ok;
+}
+
+void* DirectIo::Map(uint64_t physical_address, Request& request, bool writeable) {
+    if (device_ == INVALID_HANDLE_VALUE) return nullptr;
+
+    std::memset(&request, 0, sizeof(request));
+    request.size = 0x1000;
+    request.physical = physical_address & kPageMask;
+    request.writeable = writeable ? 1 : 0;
+
+    Request response = request;
+    DWORD returned = 0;
+    if (!DeviceIoControl(device_, kIoctlMap, &request, sizeof(request), &response, sizeof(response),
+                         &returned, nullptr))
+        return nullptr;
+    if (!response.mapped_va) return nullptr;
+
+    request = response;
+    return reinterpret_cast<void*>(response.mapped_va);
+}
+
+bool DirectIo::Unmap(Request& request) {
+    if (device_ == INVALID_HANDLE_VALUE) return false;
+    Request response = request;
+    DWORD returned = 0;
+    return DeviceIoControl(device_, kIoctlUnmap, &request, sizeof(request), &response,
+                           sizeof(response), &returned, nullptr) != FALSE;
+}
+
+bool DirectIo::Read(uint64_t physical_address, void* dst, uint32_t length) {
+    uint8_t* out = static_cast<uint8_t*>(dst);
+    while (length) {
+        uint32_t offset = (uint32_t)(physical_address & 0xFFF);
+        uint32_t chunk = length > 0x1000 - offset ? 0x1000 - offset : length;
+        Request request = {};
+        void* view = Map(physical_address, request);
+        if (!view) return false;
+        std::memcpy(out, static_cast<uint8_t*>(view) + offset, chunk);
+        Unmap(request);
+        physical_address += chunk;
+        out += chunk;
+        length -= chunk;
+    }
+    return true;
+}
+
+bool DirectIo::Write(uint64_t physical_address, const void* src, uint32_t length) {
+    const uint8_t* in = static_cast<const uint8_t*>(src);
+    while (length) {
+        uint32_t offset = (uint32_t)(physical_address & 0xFFF);
+        uint32_t chunk = length > 0x1000 - offset ? 0x1000 - offset : length;
+        Request request = {};
+        void* view = Map(physical_address, request, true);
+        if (!view) return false;
+        std::memcpy(static_cast<uint8_t*>(view) + offset, in, chunk);
+        Unmap(request);
+        physical_address += chunk;
+        in += chunk;
+        length -= chunk;
+    }
+    return true;
+}
+
+} // namespace tb
+
