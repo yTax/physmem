@@ -92,3 +92,16 @@ which is a kernel code patch and gets tested in a VM first.
 - System CR3 lives at `+0xA0` in `PROCESSOR_START_BLOCK` in the low 1 MB; the
   kernel entry is at `+0x70`. Offsets from MemProcFS.
 - Reads of unmapped physical pages return zeros, not errors. Validate content.
+
+## Test rig
+
+`mock_game.exe` is the target for every run. It allocates a `GameState` struct
+on a private page, writes the address and its PID to `mock_state.txt` next to
+the executable (`"%p %lu"`), then loops updating a tick counter.
+
+`tbengine.exe` reads that file, attaches to the PID, resolves `mock_game.exe`
+in the module list, scans its first bytes, reads the state struct and checks
+`magic == 0x47414d45`.
+
+No real target or anti-cheat is involved. The point is a known value at a
+known address to verify translation against.
