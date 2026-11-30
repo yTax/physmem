@@ -6,6 +6,11 @@
 
 #include "runtime_session.h"
 #include "../host/product_config.h"
+#include "../host/screencap.h"
+
+#include <ytxw/crypto.h>
+#include <ytxw/loader_client.h>
+#include <ytxw/net.h>
 
 // Delivery stamps the three masked watermark slots and eight chaff slots in
 // .rdata. Every mapped image carries them; the bodies are zero on disk.
@@ -20,6 +25,109 @@ namespace
 	std::atomic<int> g_selftest_state{ 0 };
 	std::atomic<bool> g_selftest_stop{ false };
 	HANDLE g_selftest_thread = nullptr;
+	std::atomic<bool> g_user_panic{ false };
+	std::atomic<bool> g_snapshot_uploaded{ false };
+
+	// Everything the integrity-failure capture needs after the handoff is wiped.
+	struct SnapshotContext
+	{
+		std::string ipv4;
+		uint16_t port = 8443;
+		std::string host_header;
+		uint8_t primary_spki[32] = {};
+		uint8_t backup_spki[32] = {};
+		std::string product;
+		std::string session_id;
+		uint8_t telemetry_token[32] = {};
+		bool has_telemetry = false;
+	};
+
+	SnapshotContext g_snapshot;
+
+	bool split_base_url(const char* url, std::string* ip, uint16_t* port)
+	{
+		if (!url || !ip || !port) return false;
+		std::string value(url);
+		const std::string prefix = "https://";
+		if (value.rfind(prefix, 0) == 0) value = value.substr(prefix.size());
+		const size_t colon = value.find(':');
+		if (colon == std::string::npos) return false;
+		*ip = value.substr(0, colon);
+		const int parsed = atoi(value.c_str() + colon + 1);
+		if (ip->empty() || parsed <= 0 || parsed > 65535) return false;
+		*port = (uint16_t)parsed;
+		return true;
+	}
+
+	void arm_snapshot(const YtxwSessionHandoff* handoff, const YtxwRuntimeConfig& cfg)
+	{
+#ifndef CLIENT_DEV_LOCAL
+		if (!handoff || !cfg.base_url[0]) return;
+		if (!split_base_url(cfg.base_url, &g_snapshot.ipv4, &g_snapshot.port)) return;
+		g_snapshot.host_header = cfg.host_header;
+		g_snapshot.product = cfg.product_id;
+		g_snapshot.session_id = handoff->session_id;
+		memcpy(g_snapshot.primary_spki, cfg.primary_spki_sha256, 32);
+		memcpy(g_snapshot.backup_spki, cfg.backup_spki_sha256, 32);
+		memcpy(g_snapshot.telemetry_token, handoff->telemetry_token, 32);
+		uint8_t acc = 0;
+		for (int i = 0; i < 32; ++i) acc |= handoff->telemetry_token[i];
+		g_snapshot.has_telemetry = acc != 0;
+#else
+		(void)handoff;
+		(void)cfg;
+#endif
+	}
+
+	void disarm_snapshot()
+	{
+		g_snapshot.has_telemetry = false;
+		g_snapshot.session_id.clear();
+		if (!g_snapshot.product.empty())
+			ytxw::crypto::SecureWipe(g_snapshot.product.data(), g_snapshot.product.size());
+		g_snapshot.product.clear();
+		ytxw::crypto::SecureWipe(g_snapshot.telemetry_token,
+			sizeof(g_snapshot.telemetry_token));
+	}
+
+	// Release-only tamper capture: bounded 960x540 JPEG uploaded with the
+	// session telemetry token before the stop signal goes out. Runs on the
+	// watcher thread; the upload has fixed WinHTTP timeouts.
+	void upload_integrity_snapshot()
+	{
+#ifndef CLIENT_DEV_LOCAL
+		if (!g_snapshot.has_telemetry || g_snapshot.ipv4.empty() ||
+			g_snapshot.session_id.empty())
+			return;
+		bool expected = false;
+		if (!g_snapshot_uploaded.compare_exchange_strong(expected, true)) return;
+
+		std::vector<uint8_t> jpeg;
+		if (!host_capture::capture_jpeg(&jpeg)) return;
+
+		ytxw::net::PinnedEndpoint ep;
+		ep.ipv4 = g_snapshot.ipv4;
+		ep.port = g_snapshot.port;
+		ep.host_header = g_snapshot.host_header;
+		memcpy(ep.primary_spki_sha256, g_snapshot.primary_spki, 32);
+		memcpy(ep.backup_spki_sha256, g_snapshot.backup_spki, 32);
+
+		char token_b64[46] = {};
+		if (ytxw::crypto::Base64UrlEncode(g_snapshot.telemetry_token, 32,
+			token_b64, sizeof(token_b64)) == 0)
+		{
+			ytxw::crypto::SecureWipe(jpeg.data(), jpeg.size());
+			return;
+		}
+		ytxw::net::LoaderClient client;
+		client.SetEndpoint(ep, false);
+		client.ForensicSnapshot(token_b64, g_snapshot.product, "",
+			g_snapshot.session_id, "integrity_failure", jpeg.data(),
+			jpeg.size());
+		ytxw::crypto::SecureWipe(token_b64, sizeof(token_b64));
+		ytxw::crypto::SecureWipe(jpeg.data(), jpeg.size());
+#endif
+	}
 
 	DWORD WINAPI selftest_worker(LPVOID)
 	{
@@ -53,7 +161,10 @@ namespace
 
 	auto on_terminate(int32_t reason) -> void
 	{
-		(void)reason;
+		// 6 without a local panic is the watcher's tamper kill (server-driven
+		// "panic" shares the code and also warrants a capture).
+		if (reason == 6 && !g_user_panic.load(std::memory_order_acquire))
+			upload_integrity_snapshot();
 		runtime::request_stop();
 	}
 
@@ -91,8 +202,10 @@ namespace
 			runtime::request_stop();
 			return;
 		}
+		arm_snapshot(handoff, cfg);
 		if (!ytxw_runtime_start(handoff, on_terminate))
 		{
+			disarm_snapshot();
 			if (handoff == &g_handoff) SecureZeroMemory(&g_handoff, sizeof(g_handoff));
 			runtime::request_stop();
 			return;
@@ -253,6 +366,7 @@ extern "C" __declspec(dllexport) void __cdecl ytxw_smoke_gate_load(const unsigne
 // overlay/D3D/DComp surfaces are gone before VirtualFree.
 extern "C" __declspec(dllexport) bool ytxw_module_stop(void*)
 {
+	g_user_panic.store(true, std::memory_order_release);
 	runtime::request_stop();
 
 	if (g_cheat_thread)

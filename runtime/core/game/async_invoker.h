@@ -25,6 +25,7 @@ namespace async_invoker
 
 		inline auto exec_job(const job_t& j) -> void
 		{
+			if (runtime::should_stop()) return;
 			__try
 			{
 				if (j.k == kind::do_call)

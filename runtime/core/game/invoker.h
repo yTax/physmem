@@ -238,11 +238,15 @@ namespace invoker::natives
 
 	inline auto cleanup() -> void
 	{
+		const bool attached = queue_addr != 0 || slot_addr != 0;
 		if (queue_addr)
 			memory::write<uint8_t>(queue_addr + R_ENABLED, 0);
 		if (slot_addr && orig_func)
 			memory::write<uint64_t>(slot_addr, orig_func);
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		// Give the game thread one frame to observe the disabled queue, but only
+		// when a queue was ever installed. An unattached Panic stays < 15 ms.
+		if (attached)
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
 		if (cave_addr)  inject::shellcode::free_remote(cave_addr);
 		if (queue_addr) inject::shellcode::free_remote(queue_addr);
@@ -266,6 +270,7 @@ namespace invoker::natives
 
 		for (int i = 0; i < timeout_ms; i++)
 		{
+			if (runtime::should_stop()) break;
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			if (memory::read<uint8_t>(queue_addr + Q_DONE))
 				return memory::read<uint64_t>(queue_addr + Q_RESULT);
@@ -290,6 +295,7 @@ namespace invoker::natives
 
 		for (int i = 0; i < timeout_ms; i++)
 		{
+			if (runtime::should_stop()) break;
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			if (memory::read<uint8_t>(queue_addr + Q_DONE))
 				return memory::read<uint64_t>(queue_addr + Q_HANDLER);
@@ -326,6 +332,7 @@ namespace invoker::natives
 
 		for (int i = 0; i < timeout_ms; i++)
 		{
+			if (runtime::should_stop()) break;
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			if (memory::read<uint8_t>(queue_addr + Q_DONE))
 				return memory::read<uint64_t>(queue_addr + Q_RESULT);
