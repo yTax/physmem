@@ -1,6 +1,6 @@
-﻿# titan-bypass
+﻿# winphys-lab
 
-Kernel read/write backend for the Titan external. One signed driver, no
+Physical-memory read/write lab: CR3 translation and module discovery. One signed driver, no
 service left in the SCM, no file left on disk, no kernel code of ours.
 
 Status: load + physical R/W verified against the mock target on Windows 11
@@ -134,3 +134,4 @@ write=1 health=1337
 Exact translation end to end: low-stub CR3, EPROCESS -> process CR3, PEB ->
 module list, state page -> physical address, write through the second backend,
 read back through the page-table path. No superfetch involved.
+

@@ -243,6 +243,27 @@ bool Driver::WritePhys(uint64_t pa, const void* src, size_t len) const {
     return true;
 }
 
+bool Driver::Stop() {
+    if (device_ != INVALID_HANDLE_VALUE) {
+        CloseHandle(device_);
+        device_ = INVALID_HANDLE_VALUE;
+    }
+    if (service_.empty()) return true;
+
+    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!manager) return false;
+    SC_HANDLE service = OpenServiceW(manager, service_.c_str(), SERVICE_STOP | DELETE);
+    bool ok = true;
+    if (service) {
+        SERVICE_STATUS status = {};
+        ControlService(service, SERVICE_CONTROL_STOP, &status);
+        ok = DeleteService(service) != FALSE;
+        CloseServiceHandle(service);
+    }
+    CloseServiceHandle(manager);
+    return ok;
+}
+
 bool Driver::ResolveObjects(const Phys& phys) {
     ULONG size = 0x10000;
     std::vector<uint8_t> buffer;
@@ -280,4 +301,5 @@ bool Driver::ResolveObjects(const Phys& phys) {
 }
 
 } // namespace tb
+
 

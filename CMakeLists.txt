@@ -1,5 +1,5 @@
 ﻿cmake_minimum_required(VERSION 3.25)
-project(titan-bypass LANGUAGES CXX)
+project(winphys LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,6 +31,8 @@ add_library(tb STATIC
     src/proc.cpp
     src/hygiene.cpp
     src/directio.cpp
+    src/paging.cpp
+    src/engine.cpp
     ${TB_EMBED_SRC}
 )
 target_include_directories(tb PUBLIC include)
@@ -47,6 +49,10 @@ if(TB_TOOLS)
     target_link_libraries(tbcli PRIVATE tb)
     add_executable(tbmap tools/tbmap.cpp)
     target_link_libraries(tbmap PRIVATE tb)
+    add_executable(tbengine tools/tbengine.cpp)
+    target_link_libraries(tbengine PRIVATE tb psapi)
+    target_include_directories(tbengine PRIVATE tests)
+
     add_executable(tbproc tools/tbproc.cpp)
     target_link_libraries(tbproc PRIVATE tb psapi)
     target_include_directories(tbproc PRIVATE tests)
@@ -57,6 +63,8 @@ if(TB_TESTS)
     add_executable(tbmock tests/tbmock.cpp)
     target_link_libraries(tbmock PRIVATE tb)
 endif()
+
+
 
 
 

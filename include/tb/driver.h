@@ -43,6 +43,9 @@ public:
     // VA map, so it runs after Phys::BuildMap.
     bool ResolveObjects(const Phys& phys);
 
+    // Stops and removes the service when the name is known. Test helper.
+    bool Stop();
+
     HANDLE device() const { return device_; }
     void* file_object() const { return file_object_; }
     void* device_object() const { return device_object_; }
@@ -76,4 +79,5 @@ bool EmbeddedImage(std::vector<uint8_t>& out);
 std::wstring RandomStem(size_t chars);
 
 } // namespace tb
+
 
