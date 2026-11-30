@@ -1,12 +1,13 @@
-// Engine: process attach, exact CR3 translation, module resolution, scan.
+﻿// Engine: process attach, exact CR3 translation, module resolution, scan.
 #pragma once
+
+#include <windows.h>
 
 #include <cstdint>
 #include <memory>
 #include <string>
 
 #include "tb/directio.h"
-#include "tb/driver.h"
 #include "tb/paging.h"
 
 namespace tb {
@@ -20,15 +21,16 @@ class Engine {
 public:
     ~Engine();
 
-    // Loads DirectIo (page tables + reads) and, when with_writer is set,
-    // ALSysIO for writes. Either failure leaves the engine detached.
-    bool Attach(const wchar_t* process_name, const wchar_t* directio_path, bool with_writer);
-    bool AttachPid(uint32_t pid, const wchar_t* directio_path, bool with_writer);
+    // Loads DirectIo and walks to the target's process CR3.
+    bool Attach(const wchar_t* process_name, const wchar_t* directio_path);
+    bool AttachPid(uint32_t pid, const wchar_t* directio_path);
     void Detach();
 
     bool Module(const wchar_t* name, ModuleInfo& out);
 
     bool Read(uint64_t va, void* dst, size_t len);
+
+    // Not wired: the DirectIo write gate needs the tag plus one code patch.
     bool Write(uint64_t va, const void* src, size_t len);
 
     template <class T>
@@ -50,11 +52,9 @@ public:
     bool attached() const { return user_ != nullptr; }
 
 private:
-    bool Connect(uint32_t pid, const wchar_t* directio_path, bool with_writer);
+    bool Connect(uint32_t pid, const wchar_t* directio_path);
 
     DirectIo io_;
-    Driver writer_;
-    bool has_writer_ = false;
     uint64_t system_cr3_ = 0;
     uint64_t process_cr3_ = 0;
     uint64_t peb_ = 0;

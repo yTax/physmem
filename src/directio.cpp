@@ -1,10 +1,10 @@
 ﻿#include "tb/directio.h"
 
+#include <cstdlib>
 #include <cstring>
 
 #include <winsvc.h>
 
-#include "tb/driver.h" // RandomStem
 
 namespace tb {
 namespace {
@@ -13,6 +13,18 @@ constexpr DWORD kIoctlMap = 0x8011E044;
 constexpr DWORD kIoctlUnmap = 0x8011E048;
 
 constexpr uint64_t kPageMask = ~0xFFFull;
+
+std::wstring random_stem(size_t chars) {
+    static const wchar_t alphabet[] = L"abcdefghijklmnopqrstuvwxyz0123456789";
+    wchar_t buffer[32] = {};
+    if (chars > 24) chars = 24;
+    for (size_t i = 0; i < chars; ++i) {
+        unsigned int value = 0;
+        rand_s(&value);
+        buffer[i] = alphabet[value % (sizeof(alphabet) / sizeof(alphabet[0]) - 1)];
+    }
+    return std::wstring(buffer);
+}
 
 } // namespace
 
@@ -24,7 +36,7 @@ bool DirectIo::Load(const std::wstring& image_path) {
     if (device_ != INVALID_HANDLE_VALUE) return true;
     if (GetFileAttributesW(image_path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
 
-    service_ = RandomStem(8);
+    service_ = random_stem(8);
 
     SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
     if (!manager) return false;
@@ -142,4 +154,5 @@ bool DirectIo::Write(uint64_t physical_address, const void* src, uint32_t length
 }
 
 } // namespace tb
+
 

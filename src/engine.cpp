@@ -1,6 +1,5 @@
-#include "tb/engine.h"
+﻿#include "tb/engine.h"
 
-#include <windows.h>
 #include <winternl.h>
 
 #include <cstring>
@@ -170,10 +169,6 @@ void Engine::Detach() {
         CloseHandle(process_);
         process_ = nullptr;
     }
-    if (has_writer_) {
-        writer_.Stop();
-        has_writer_ = false;
-    }
     io_.Stop();
     pid_ = 0;
     system_cr3_ = 0;
@@ -181,23 +176,23 @@ void Engine::Detach() {
     peb_ = 0;
 }
 
-bool Engine::Attach(const wchar_t* process_name, const wchar_t* directio_path, bool with_writer) {
+bool Engine::Attach(const wchar_t* process_name, const wchar_t* directio_path) {
     uint32_t pid = find_pid(process_name);
     if (!pid) return false;
-    return Connect(pid, directio_path, with_writer);
+    return Connect(pid, directio_path);
 }
 
-bool Engine::AttachPid(uint32_t pid, const wchar_t* directio_path, bool with_writer) {
-    return Connect(pid, directio_path, with_writer);
+bool Engine::AttachPid(uint32_t pid, const wchar_t* directio_path) {
+    return Connect(pid, directio_path);
 }
 
-bool Engine::Connect(uint32_t pid, const wchar_t* directio_path, bool with_writer) {
+bool Engine::Connect(uint32_t pid, const wchar_t* directio_path) {
     Detach();
     if (!io_.Load(directio_path)) return false;
 
     system_cr3_ = low_stub_cr3(io_);
     if (!system_cr3_) return false;
-    system_ = std::make_unique<Paging>(&io_, nullptr, system_cr3_);
+    system_ = std::make_unique<Paging>(&io_, system_cr3_);
 
     process_ = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!process_) return false;
@@ -215,8 +210,7 @@ bool Engine::Connect(uint32_t pid, const wchar_t* directio_path, bool with_write
         return false;
     peb_ = (uint64_t)pbi.PebBaseAddress;
 
-    if (with_writer) has_writer_ = writer_.Load() == Driver::Status::Ok;
-    user_ = std::make_unique<Paging>(&io_, has_writer_ ? &writer_ : nullptr, process_cr3_);
+    user_ = std::make_unique<Paging>(&io_, process_cr3_);
     pid_ = pid;
     return true;
 }
@@ -231,7 +225,10 @@ bool Engine::Read(uint64_t va, void* dst, size_t len) {
 }
 
 bool Engine::Write(uint64_t va, const void* src, size_t len) {
-    return user_ && user_->Write(va, src, len);
+    (void)va;
+    (void)src;
+    (void)len;
+    return false; // single-driver write gate not implemented yet
 }
 
 bool Engine::Scan(const ModuleInfo& module, const char* pattern, const char* mask, uint64_t& hit) {
@@ -243,8 +240,7 @@ bool Engine::Scan(const ModuleInfo& module, const char* pattern, const char* mas
     for (uint64_t offset = 0; offset < module.size; offset += 0x1000) {
         uint64_t va = module.base + offset;
         if (!user_->Read(va, page.data(), 0x1000)) continue;
-        uint32_t limit = 0x1000;
-        for (uint32_t i = 0; i + length <= limit; ++i) {
+        for (uint32_t i = 0; i + length <= 0x1000; ++i) {
             bool match = true;
             for (size_t j = 0; j < length; ++j) {
                 if (mask[j] == 'x' && page[i + j] != (uint8_t)pattern[j]) {
@@ -262,3 +258,4 @@ bool Engine::Scan(const ModuleInfo& module, const char* pattern, const char* mas
 }
 
 } // namespace tb
+

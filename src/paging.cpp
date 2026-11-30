@@ -1,6 +1,4 @@
-#include "tb/paging.h"
-
-#include <cstring>
+﻿#include "tb/paging.h"
 
 namespace tb {
 
@@ -39,22 +37,6 @@ bool Paging::Read(uint64_t va, void* dst, size_t len) {
         if (!io_->Read(pa, out, chunk)) return false;
         va += chunk;
         out += chunk;
-        len -= chunk;
-    }
-    return true;
-}
-
-bool Paging::Write(uint64_t va, const void* src, size_t len) {
-    if (!writer_) return false;
-    auto* in = static_cast<const uint8_t*>(src);
-    while (len) {
-        uint64_t pa = 0;
-        if (!Translate(va, pa)) return false;
-        uint32_t offset = (uint32_t)(va & 0xFFF);
-        uint32_t chunk = (uint32_t)(len > 0x1000 - offset ? 0x1000 - offset : len);
-        if (!writer_->WritePhys(pa, in, chunk)) return false;
-        va += chunk;
-        in += chunk;
         len -= chunk;
     }
     return true;

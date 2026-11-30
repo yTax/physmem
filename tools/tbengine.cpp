@@ -1,5 +1,4 @@
-// Engine smoke test against the mock:
-//   attach -> module -> scan -> read state -> write health -> read back
+﻿// Engine smoke test against the mock: attach, module, scan, read state.
 #include <windows.h>
 
 #include <cstdio>
@@ -54,7 +53,7 @@ int wmain(int argc, wchar_t** argv) {
     printf("state va=%llx\n", (unsigned long long)state_va);
 
     tb::Engine engine;
-    if (!engine.Attach(L"mock_game.exe", image, true)) {
+    if (!engine.Attach(L"mock_game.exe", image)) {
         printf("attach failed\n");
         TerminateProcess(child.hProcess, 0);
         return 1;
@@ -71,7 +70,6 @@ int wmain(int argc, wchar_t** argv) {
     }
     printf("module base=%llx size=%x\n", (unsigned long long)module.base, module.size);
 
-    // Scan for the image's own first 8 bytes; the hit has to be the base.
     uint8_t header[8] = {};
     engine.Read(module.base, header, sizeof(header));
     char pattern[9] = {}, mask[9] = {};
@@ -89,19 +87,12 @@ int wmain(int argc, wchar_t** argv) {
     printf("state read=%d magic=%08x health=%u x=%.1f y=%.1f z=%.1f\n", (int)read_ok, state.magic,
            state.health, state.x, state.y, state.z);
 
-    uint32_t value = 1337;
-    bool wrote = engine.Write(state_va + offsetof(GameState, health), value);
-    GameState after = {};
-    bool after_ok = engine.Read(state_va, after);
-    printf("write=%d health=%u\n", (int)wrote, after.health);
-
     engine.Detach();
     TerminateProcess(child.hProcess, 0);
     CloseHandle(child.hProcess);
     CloseHandle(child.hThread);
 
-    bool ok = read_ok && state.magic == GAME_MAGIC && wrote && after_ok && after.health == 1337 &&
-              scanned && hit == module.base;
+    bool ok = read_ok && state.magic == GAME_MAGIC && scanned && hit == module.base;
     printf("result=%s\n", ok ? "ok" : "failed");
     return ok ? 0 : 1;
 }

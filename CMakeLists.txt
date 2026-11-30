@@ -6,7 +6,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 add_library(tb STATIC
-    src/driver.cpp
     src/directio.cpp
     src/paging.cpp
     src/engine.cpp
@@ -22,12 +21,10 @@ endif()
 
 add_executable(mock_game tests/mock_game.cpp)
 
-add_executable(tbcli tools/tbcli.cpp)
-target_link_libraries(tbcli PRIVATE tb)
-
 add_executable(tbmap tools/tbmap.cpp)
 target_link_libraries(tbmap PRIVATE tb)
 
 add_executable(tbengine tools/tbengine.cpp)
 target_link_libraries(tbengine PRIVATE tb psapi)
 target_include_directories(tbengine PRIVATE tests)
+
