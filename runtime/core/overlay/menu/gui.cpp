@@ -12,6 +12,9 @@ namespace
 				cfg->init_config();
 				sections::configs::backend::autoload_if_set();
 			};
+			features::exploits::actions::config_shutdown = []() {
+				sections::configs::backend::shutdown();
+			};
 		}
 	};
 	inline config_autoload_binder _config_autoload_binder{};

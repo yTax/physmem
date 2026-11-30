@@ -93,6 +93,10 @@ namespace cloud_configs
 			}
 			if (const Value* r = v.get("head_revision"); r && r->is_number())
 				e->revision = (int)r->num;
+			if (const Value* pr = v.get("pinned_revision"); pr && pr->is_number())
+				e->pinned_revision = (int)pr->num;
+			if (const Value* ua = v.get("update_available"); ua && ua->is_bool())
+				e->update_available = ua->b;
 			if (const Value* a = v.get("autoload"); a && a->is_bool())
 				e->autoload = a->b;
 			if (const Value* f = v.get("favorite"); f && f->is_bool())
@@ -100,7 +104,7 @@ namespace cloud_configs
 			if (const Value* m = v.get("marketplace"); m && m->is_bool())
 				e->marketplace = m->b;
 			else
-				e->marketplace = !e->author.empty();
+				e->marketplace = v.get("pinned_revision") != nullptr || v.get("keep_own_binds") != nullptr;
 			return true;
 		}
 
@@ -336,7 +340,10 @@ namespace cloud_configs
 			bool found = false;
 			for (auto& e : entries)
 			{
-				if (e.id == saved.id || (!saved.title.empty() && e.title == saved.title))
+				const bool match = !entry.id.empty()
+					? (e.id == entry.id)
+					: (!saved.title.empty() && e.title == saved.title);
+				if (match)
 				{
 					e = saved;
 					found = true;
@@ -446,6 +453,30 @@ namespace cloud_configs
 	bool import_library(const std::string& id_or_share, bool keep_own_binds, std::string* error)
 	{
 		return import_share(id_or_share, keep_own_binds, error);
+	}
+
+	bool sync_library(const std::string& lib_id, Entry* out, std::string* error)
+	{
+		if (lib_id.empty())
+		{
+			if (error) *error = "missing library id";
+			return false;
+		}
+		runtime_session::State& s = runtime_session::get();
+		if (s.dev)
+		{
+			if (error) *error = "sync needs a session";
+			return false;
+		}
+		ytxw::net::HttpResponse resp;
+		if (!http_request("POST", "/api/v1/loader/configs/library/" + lib_id + "/sync",
+		                  std::string(), false, &resp, error))
+			return false;
+		Entry parsed;
+		if (!parse_single(resp, "library", &parsed, error)) return false;
+		parsed.marketplace = true;
+		if (out) *out = std::move(parsed);
+		return true;
 	}
 
 	bool library(std::vector<Entry>* out, std::string* error)

@@ -68,13 +68,16 @@ namespace
 
 		std::vector<uint8_t> envelope;
 		{
-			std::vector<uint8_t> body(token.begin(), token.end());
 			std::vector<std::pair<std::string, std::string>> headers;
+			headers.emplace_back("Authorization", "Bearer " + token);
 			ytxw::net::HttpResponse resp;
 			if (!ytxw::net::PinnedRequest("POST", endpoint(),
-				"/api/v1/loader/stage1", &body, headers, false, &resp) ||
+				"/api/v1/loader/stage1", nullptr, headers, false, &resp) ||
 				resp.status != 200)
+			{
+				ytxw::crypto::SecureWipe(token.data(), token.size());
 				return false;
+			}
 			envelope = std::move(resp.body);
 		}
 
@@ -83,9 +86,14 @@ namespace
 		if (!ytxw::crypto::Base64UrlDecodeStrict(token.data(), token.size(), raw,
 			sizeof(raw), &raw_len) || raw_len != 32)
 		{
-			if (token.size() < 32) return false;
+			if (token.size() < 32)
+			{
+				ytxw::crypto::SecureWipe(token.data(), token.size());
+				return false;
+			}
 			memcpy(raw, token.data(), 32);
 		}
+		ytxw::crypto::SecureWipe(token.data(), token.size());
 
 		uint8_t key[32] = {};
 		char stream_id[65] = {};
@@ -107,16 +115,19 @@ namespace
 			return false;
 
 		ytxw::mapper::MappedImage image;
-		if (!ytxw::mapper::MapInProcess(opened.plaintext.data(), opened.plaintext.size(), &image))
+		bool mapped = ytxw::mapper::MapInProcess(opened.plaintext.data(), opened.plaintext.size(), &image);
+		ytxw::crypto::SecureWipe(opened.plaintext.data(), opened.plaintext.size());
+		opened.plaintext.clear();
+		if (!mapped)
 			return false;
+		auto stop_hook = (ytxw::mapper::StopHookFn)ytxw::mapper::ResolveMappedExport(
+			&image, "ytxw_stage1_stop_hook");
+		if (stop_hook) ytxw::mapper::SetStopHook(&image, stop_hook, nullptr);
 		if (!ytxw::mapper::RunEntry(&image))
 		{
 			ytxw::mapper::PanicUnmap(&image, 500);
 			return false;
 		}
-		auto stop_hook = (ytxw::mapper::StopHookFn)ytxw::mapper::ResolveMappedExport(
-			&image, "ytxw_stage1_stop_hook");
-		if (stop_hook) ytxw::mapper::SetStopHook(&image, stop_hook, nullptr);
 		g_stage1 = image;
 		g_active.store(true, std::memory_order_release);
 		return true;

@@ -211,6 +211,12 @@ add_custom_command(TARGET titan-runtime POST_BUILD
     "${CMAKE_BINARY_DIR}/bin/titan-runtime.dll")
 
 if(YTXW_BUILD_RUNTIME_DEV)
+  add_library(ytxw_core_dev STATIC ${YTXW_CORE_SOURCES})
+  target_include_directories(ytxw_core_dev PUBLIC ${YTXW_DIR}/include ${YTXW_DIR}/src)
+  target_compile_definitions(ytxw_core_dev PUBLIC CLIENT_DEV_LOCAL=1)
+  target_link_libraries(ytxw_core_dev PUBLIC bcrypt ncrypt crypt32 advapi32 iphlpapi winhttp ytxw_gate)
+  target_compile_options(ytxw_core_dev PRIVATE /W4)
+
   add_library(titan_runtime_core_dev STATIC ${RUNTIME_MENU_SOURCES} ${RUNTIME_IMGUI_SOURCES})
   target_include_directories(titan_runtime_core_dev PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/runtime
@@ -221,7 +227,7 @@ if(YTXW_BUILD_RUNTIME_DEV)
     ${YTXW_DIR}/src)
   target_compile_definitions(titan_runtime_core_dev PUBLIC CLIENT_DEV_LOCAL=1)
   target_link_libraries(titan_runtime_core_dev PUBLIC
-    ytxw_core d3d11 dxgi dcomp dwmapi dwrite ole32 winmm advapi32 user32)
+    ytxw_core_dev d3d11 dxgi dcomp dwmapi dwrite ole32 winmm advapi32 user32)
   target_compile_options(titan_runtime_core_dev PRIVATE /W0)
 
   add_library(titan-dev-dll SHARED runtime/entry.cpp)

@@ -688,6 +688,10 @@ namespace overlay
 	{
 		if (g_overlay_shutdown_done.exchange(true)) return;
 
+		overlay::projector::stop();
+		for (int i = 0; i < 10 && overlay::projector::alive.load(std::memory_order_acquire); ++i)
+			Sleep(5);
+
 		if (overlay::utils::io)
 		{
 			ImGui_ImplDX11_Shutdown();
@@ -703,7 +707,8 @@ namespace overlay
 		if (h)
 		{
 			ShowWindow(h, SW_HIDE);
-			DestroyWindow(h);
+			if (!DestroyWindow(h))
+				PostMessageA(h, WM_CLOSE, 0, 0);
 		}
 
 		if (overlay::window::class_registered)

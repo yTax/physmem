@@ -5,11 +5,13 @@
 #endif
 #include <windows.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -35,11 +37,15 @@ namespace sections
 				bool        favorite  = false;
 				bool        autoload  = false;
 				bool        marketplace = false;
+				bool        update_available = false;
+				int         revision = 0;
+				int         pinned_revision = 0;
 				uint64_t    created   = 0;
 				uint64_t    modified  = 0;
 				std::string name;
 				std::string id;
 				std::string share_code;
+				std::string body;
 				int         keybind   = 0;
 			};
 
@@ -49,10 +55,19 @@ namespace sections
 			inline std::string             last_error;
 			inline bool                    keep_binds = true;
 			inline std::unordered_map<std::string, int> profile_keybinds;
+			inline std::atomic<bool>       stopping { false };
+			inline std::atomic<bool>       refreshing { false };
+			inline HANDLE                  refresh_thread = nullptr;
 
 			inline auto now_epoch() -> uint64_t
 			{
 				return (uint64_t)std::time(nullptr);
+			}
+
+			inline auto set_error(const std::string& err) -> void
+			{
+				std::lock_guard<std::mutex> lk(cache_mu);
+				last_error = err;
 			}
 
 			inline auto invalidate() -> void
@@ -64,30 +79,35 @@ namespace sections
 			inline auto to_entry(const cloud_configs::Entry& e) -> entry_t
 			{
 				entry_t r;
-				r.name       = e.title.empty() ? e.id : e.title;
-				r.id         = e.id;
-				r.share_code = e.share_code;
-				r.favorite   = e.favorite;
-				r.autoload   = e.autoload;
-				r.marketplace = e.marketplace;
-				r.created    = now_epoch();
-				r.modified   = r.created;
-				auto kb = profile_keybinds.find(r.name);
-				if (kb != profile_keybinds.end()) r.keybind = kb->second;
+				r.name             = e.title.empty() ? e.id : e.title;
+				r.id               = e.id;
+				r.share_code       = e.share_code;
+				r.body             = e.body;
+				r.favorite         = e.favorite;
+				r.autoload         = e.autoload;
+				r.marketplace      = e.marketplace;
+				r.update_available = e.update_available;
+				r.revision         = e.revision;
+				r.pinned_revision  = e.pinned_revision;
+				r.created          = now_epoch();
+				r.modified         = r.created;
 				return r;
 			}
 
 			inline auto refresh(bool include_library) -> bool
 			{
+				if (stopping.load(std::memory_order_acquire)) return false;
 				std::vector<cloud_configs::Entry> owned;
 				std::string err;
 				if (!cloud_configs::list(&owned, &err))
 				{
+					std::lock_guard<std::mutex> lk(cache_mu);
 					last_error = err;
+					cache_at = (uint64_t)GetTickCount64();
 					return false;
 				}
 				std::vector<cloud_configs::Entry> lib;
-				if (include_library)
+				if (include_library && !stopping.load(std::memory_order_acquire))
 				{
 					cloud_configs::library(&lib, &err);
 				}
@@ -101,10 +121,66 @@ namespace sections
 				}
 				{
 					std::lock_guard<std::mutex> lk(cache_mu);
+					for (auto& r : next)
+					{
+						auto kb = profile_keybinds.find(r.name);
+						if (kb != profile_keybinds.end()) r.keybind = kb->second;
+					}
 					cache = std::move(next);
 					cache_at = (uint64_t)GetTickCount64();
 				}
 				return true;
+			}
+
+			inline auto request_refresh_async() -> void
+			{
+				if (stopping.load(std::memory_order_acquire)) return;
+				if (runtime_session::get().dev)
+				{
+					refresh(true);
+					return;
+				}
+				bool expected = false;
+				if (!refreshing.compare_exchange_strong(expected, true)) return;
+				{
+					std::lock_guard<std::mutex> lk(cache_mu);
+					if (refresh_thread)
+					{
+						if (WaitForSingleObject(refresh_thread, 0) == WAIT_OBJECT_0)
+						{
+							CloseHandle(refresh_thread);
+							refresh_thread = nullptr;
+						}
+						else
+						{
+							refreshing.store(false, std::memory_order_release);
+							return;
+						}
+					}
+					refresh_thread = CreateThread(nullptr, 0, [](LPVOID) -> DWORD {
+						refresh(true);
+						refreshing.store(false, std::memory_order_release);
+						return 0;
+					}, nullptr, 0, nullptr);
+					if (!refresh_thread)
+						refreshing.store(false, std::memory_order_release);
+				}
+			}
+
+			inline auto shutdown() -> void
+			{
+				stopping.store(true, std::memory_order_release);
+				HANDLE h = nullptr;
+				{
+					std::lock_guard<std::mutex> lk(cache_mu);
+					h = refresh_thread;
+					refresh_thread = nullptr;
+				}
+				if (h)
+				{
+					WaitForSingleObject(h, 400);
+					CloseHandle(h);
+				}
 			}
 
 			inline auto ensure_cache() -> void
@@ -115,13 +191,19 @@ namespace sections
 					at = cache_at;
 				}
 				uint64_t now = (uint64_t)GetTickCount64();
-				if (at && now - at < 2000) return;
-				refresh(true);
+				if (at && now - at < 4000) return;
+				request_refresh_async();
 			}
 
 			inline auto load_index() -> std::vector<entry_t>
 			{
 				ensure_cache();
+				std::lock_guard<std::mutex> lk(cache_mu);
+				return cache;
+			}
+
+			inline auto peek_index() -> std::vector<entry_t>
+			{
 				std::lock_guard<std::mutex> lk(cache_mu);
 				return cache;
 			}
@@ -141,37 +223,79 @@ namespace sections
 			inline auto deserialize_apply(const std::string& body, bool marketplace) -> bool
 			{
 				const bool keep = marketplace ? keep_binds : false;
-				if (!cfg->deserialize_cloud(body, keep, &last_error)) return false;
+				std::string err;
+				if (!cfg->deserialize_cloud(body, keep, &err)) { set_error(err); return false; }
 				return true;
 			}
 
 			inline auto lookup_entry(const std::string& name, cloud_configs::Entry* out) -> bool
 			{
 				std::string err;
-				auto idx = load_index();
+				auto idx = peek_index();
 				auto* e = find_by_name(idx, name);
-				if (e && !e->id.empty())
+				if (e)
 				{
-					if (!cloud_configs::get(e->id, out, &err)) { last_error = err; return false; }
-					out->marketplace = e->marketplace;
-					return true;
+					if (!e->body.empty())
+					{
+						out->id               = e->id;
+						out->share_code       = e->share_code;
+						out->title            = e->name;
+						out->body             = e->body;
+						out->favorite         = e->favorite;
+						out->autoload         = e->autoload;
+						out->marketplace      = e->marketplace;
+						out->update_available = e->update_available;
+						out->revision         = e->revision;
+						out->pinned_revision  = e->pinned_revision;
+						return true;
+					}
+					if (!e->id.empty() && !e->marketplace)
+					{
+						if (!cloud_configs::get(e->id, out, &err)) { set_error(err); return false; }
+						out->marketplace = false;
+						return true;
+					}
 				}
-				return cloud_configs::get(name, out, &err);
+				if (!cloud_configs::get(name, out, &err)) { set_error(err); return false; }
+				return true;
+			}
+
+			inline auto upsert_cached_entry(const entry_t& in) -> void
+			{
+				std::lock_guard<std::mutex> lk(cache_mu);
+				for (auto& existing : cache)
+				{
+					if (!in.id.empty() && existing.id == in.id)
+					{
+						existing = in;
+						return;
+					}
+				}
+				cache.insert(cache.begin(), in);
 			}
 
 			inline auto save_config(const std::string& name, bool* out_created = nullptr) -> bool
 			{
 				if (name.empty()) return false;
 				cloud_configs::Entry in;
-				auto idx = load_index();
+				auto idx = peek_index();
 				auto* existing = find_by_name(idx, name);
-				bool created = existing == nullptr;
-				if (existing)
+				std::string save_title = name;
+				bool created = existing == nullptr || existing->marketplace;
+				if (existing && existing->marketplace)
+				{
+					std::string base = name + " (copy)";
+					save_title = base;
+					for (int suffix = 2; find_by_name(idx, save_title) != nullptr && suffix < 50; ++suffix)
+						save_title = base + " " + std::to_string(suffix);
+				}
+				else if (existing)
 				{
 					in.id = existing->id;
 					in.autoload = existing->autoload;
+					in.favorite = existing->favorite;
 				}
-				in.title = name;
+				in.title = save_title;
 				in.visibility = "private";
 				in.body = serialize_current();
 
@@ -179,13 +303,46 @@ namespace sections
 				std::string err;
 				if (!cloud_configs::save(in, &saved, &err))
 				{
-					last_error = err;
+					set_error(err);
 					if (out_created) *out_created = false;
 					return false;
 				}
+				saved.marketplace = false;
+				entry_t cached = to_entry(saved);
+				{
+					std::lock_guard<std::mutex> lk(cache_mu);
+					auto kb = profile_keybinds.find(cached.name);
+					if (kb != profile_keybinds.end()) cached.keybind = kb->second;
+				}
+				upsert_cached_entry(cached);
 				if (out_created) *out_created = created;
 				invalidate();
-				refresh(true);
+				request_refresh_async();
+				return true;
+			}
+
+			inline auto sync_config(const std::string& name) -> bool
+			{
+				auto idx = peek_index();
+				auto* e = find_by_name(idx, name);
+				if (!e || !e->marketplace || e->id.empty()) return false;
+				cloud_configs::Entry synced;
+				std::string err;
+				if (!cloud_configs::sync_library(e->id, &synced, &err))
+				{
+					set_error(err);
+					return false;
+				}
+				synced.marketplace = true;
+				entry_t cached = to_entry(synced);
+				{
+					std::lock_guard<std::mutex> lk(cache_mu);
+					auto kb = profile_keybinds.find(cached.name);
+					if (kb != profile_keybinds.end()) cached.keybind = kb->second;
+				}
+				upsert_cached_entry(cached);
+				invalidate();
+				request_refresh_async();
 				return true;
 			}
 
@@ -198,70 +355,91 @@ namespace sections
 
 			inline auto delete_config(const std::string& name) -> bool
 			{
-				auto idx = load_index();
+				auto idx = peek_index();
 				auto* e = find_by_name(idx, name);
 				if (!e) return false;
 				std::string err;
-				if (!cloud_configs::remove(e->id, &err)) { last_error = err; return false; }
+				if (!cloud_configs::remove(e->id, &err)) { set_error(err); return false; }
+				{
+					std::lock_guard<std::mutex> lk(cache_mu);
+					cache.erase(std::remove_if(cache.begin(), cache.end(),
+						[&](const entry_t& item) { return item.id == e->id; }), cache.end());
+				}
 				invalidate();
+				request_refresh_async();
 				return true;
 			}
 
 			inline auto rename_config(const std::string& old_name, const std::string& new_name) -> bool
 			{
 				if (new_name.empty() || old_name == new_name) return false;
-				auto idx = load_index();
+				auto idx = peek_index();
 				auto* e = find_by_name(idx, old_name);
-				if (!e || find_by_name(idx, new_name)) return false;
+				if (!e || e->marketplace || find_by_name(idx, new_name)) return false;
 				std::string err;
 				if (!cloud_configs::update_meta(e->id, new_name, e->autoload, e->favorite, &err))
-				{ last_error = err; return false; }
+				{ set_error(err); return false; }
+				{
+					std::lock_guard<std::mutex> lk(cache_mu);
+					for (auto& item : cache)
+						if (item.id == e->id) item.name = new_name;
+				}
 				invalidate();
+				request_refresh_async();
 				return true;
 			}
 
 			inline auto set_favorite(const std::string& name, bool fav) -> bool
 			{
-				auto idx = load_index();
+				auto idx = peek_index();
 				auto* e = find_by_name(idx, name);
-				if (!e) return false;
+				if (!e || e->marketplace) return false;
 				std::string err;
 				if (!cloud_configs::update_meta(e->id, e->name, e->autoload, fav, &err))
-				{ last_error = err; return false; }
+				{ set_error(err); return false; }
+				{
+					std::lock_guard<std::mutex> lk(cache_mu);
+					for (auto& item : cache)
+						if (item.id == e->id) item.favorite = fav;
+				}
 				invalidate();
+				request_refresh_async();
 				return true;
 			}
 
 			inline auto set_autoload(const std::string& name, bool on) -> bool
 			{
-				auto idx = load_index();
+				auto idx = peek_index();
 				auto* e = find_by_name(idx, name);
-				if (!e) return false;
+				if (!e || e->marketplace) return false;
 				std::string err;
-				if (on)
+				if (!cloud_configs::update_meta(e->id, e->name, on, e->favorite, &err))
+				{ set_error(err); return false; }
 				{
-					for (auto& other : idx)
+					std::lock_guard<std::mutex> lk(cache_mu);
+					for (auto& item : cache)
 					{
-						if (other.autoload && other.name != name)
-							cloud_configs::update_meta(other.id, other.name, false, other.favorite, &err);
+						if (item.id == e->id) item.autoload = on;
+						else if (on && !item.marketplace) item.autoload = false;
 					}
 				}
-				if (!cloud_configs::update_meta(e->id, e->name, on, e->favorite, &err))
-				{ last_error = err; return false; }
 				invalidate();
+				request_refresh_async();
 				return true;
 			}
 
 			inline auto set_keybind(const std::string& name, int key) -> bool
 			{
+				std::lock_guard<std::mutex> lk(cache_mu);
 				profile_keybinds[name] = key;
-				invalidate();
+				for (auto& item : cache)
+					if (item.name == name) item.keybind = key;
 				return true;
 			}
 
 			inline auto get_autoload_name() -> std::string
 			{
-				auto idx = load_index();
+				auto idx = peek_index();
 				for (const auto& e : idx)
 					if (e.autoload) return e.name;
 				return {};
@@ -272,6 +450,7 @@ namespace sections
 			inline auto autoload_if_set() -> bool
 			{
 				if (autoload_done.exchange(true)) return false;
+				refresh(true);
 				auto name = get_autoload_name();
 				if (name.empty()) return false;
 				return load_config(name);
@@ -305,7 +484,7 @@ namespace sections
 
 			inline auto export_to_clipboard(const std::string& name) -> bool
 			{
-				auto idx = load_index();
+				auto idx = peek_index();
 				auto* e = find_by_name(idx, name);
 				if (!e) return false;
 				if (!e->share_code.empty()) return clipboard_set(e->share_code);
@@ -322,11 +501,11 @@ namespace sections
 				std::string err;
 				if (!cloud_configs::import_share(code, keep_binds, &err))
 				{
-					last_error = err;
+					set_error(err);
 					return false;
 				}
 				invalidate();
-				refresh(true);
+				request_refresh_async();
 				return true;
 			}
 
@@ -336,11 +515,11 @@ namespace sections
 				std::string err;
 				if (!cloud_configs::import_share(code, keep_binds, &err))
 				{
-					last_error = err;
+					set_error(err);
 					return false;
 				}
 				invalidate();
-				refresh(true);
+				request_refresh_async();
 				return true;
 			}
 		}
@@ -545,7 +724,7 @@ namespace sections
 					const bool hovered  = ImGui::IsItemHovered();
 					const bool clicked  = ImGui::IsItemClicked();
 					ImGui::PopID();
-					const bool star_hov = hovered && ImGui::IsMouseHoveringRect(star_r.Min, star_r.Max, false);
+					const bool star_hov = !e.marketplace && hovered && ImGui::IsMouseHoveringRect(star_r.Min, star_r.Max, false);
 
 					const bool sel = selected == e.name;
 					if (clicked)
@@ -572,10 +751,15 @@ namespace sections
 					const ImVec4 tcol = e.favorite ? ImVec4(1.f, 0.78f, 0.25f, 1.f) : clr->accent.Value;
 					tile(dl, ImVec2(rr.Min.x + pad_x + SCALE(2.f), rr.GetCenter().y - tile_s * 0.5f), tile_s, e.name, tcol, hv);
 
-					const ImU32 star_col = e.favorite ? draw->get_clr(ImVec4(1.f, 0.78f, 0.25f, 1.f)) : draw->get_clr(clr->widgets.text_inactive, star_hov ? 0.9f : 0.35f + 0.25f * hv);
-					::ui::icon_draw(dl, ::ui::icon::star, star_r.GetCenter(), SCALE(14.f), star_col, SCALE(1.4f));
-
-					float tag_right = star_r.Min.x - SCALE(8.f);
+					float tag_right = rr.Max.x - pad_x - SCALE(4.f);
+					if (!e.marketplace)
+					{
+						const ImU32 star_col = e.favorite ? draw->get_clr(ImVec4(1.f, 0.78f, 0.25f, 1.f)) : draw->get_clr(clr->widgets.text_inactive, star_hov ? 0.9f : 0.35f + 0.25f * hv);
+						::ui::icon_draw(dl, ::ui::icon::star, star_r.GetCenter(), SCALE(14.f), star_col, SCALE(1.4f));
+						tag_right = star_r.Min.x - SCALE(8.f);
+					}
+					if (e.update_available) mini_chip(dl, tag_right, rr.GetCenter().y, "UPDATE", ImVec4(0.35f, 0.82f, 1.f, 1.f));
+					if (e.marketplace) mini_chip(dl, tag_right, rr.GetCenter().y, "SUB", ImVec4(0.75f, 0.65f, 1.f, 1.f));
 					if (e.autoload) mini_chip(dl, tag_right, rr.GetCenter().y, "AUTO", clr->accent.Value);
 					if (e.keybind > 0) mini_chip(dl, tag_right, rr.GetCenter().y, "BIND", ImVec4(0.45f, 0.90f, 0.60f, 1.f));
 
@@ -679,12 +863,15 @@ namespace sections
 
 				{
 					const ImVec2 c0 = ImGui::GetCursorScreenPos();
-					if (toggle_chip("cfg_fav", "FAVORITE", e->favorite, ImVec4(1.f, 0.78f, 0.25f, 1.f)))
-						backend::set_favorite(e->name, !e->favorite);
-					ImGui::SameLine(0.f, SCALE(6.f));
-					if (toggle_chip("cfg_auto", "AUTO LOAD", e->autoload, clr->accent.Value))
-						backend::set_autoload(e->name, !e->autoload);
-					ImGui::SameLine(0.f, SCALE(6.f));
+					if (!e->marketplace)
+					{
+						if (toggle_chip("cfg_fav", "FAVORITE", e->favorite, ImVec4(1.f, 0.78f, 0.25f, 1.f)))
+							backend::set_favorite(e->name, !e->favorite);
+						ImGui::SameLine(0.f, SCALE(6.f));
+						if (toggle_chip("cfg_auto", "AUTO LOAD", e->autoload, clr->accent.Value))
+							backend::set_autoload(e->name, !e->autoload);
+						ImGui::SameLine(0.f, SCALE(6.f));
+					}
 					if (toggle_chip("cfg_keepbinds", "KEEP MY KEYBINDS", backend::keep_binds, clr->accent.Value))
 						backend::keep_binds = !backend::keep_binds;
 					(void)c0;
@@ -727,25 +914,44 @@ namespace sections
 					backend::load_config(e->name);
 				}
 				ImGui::SameLine(0.f, gap);
-				if (wide_button("cfg_save", ::ui::icon::check, "Save changes", clr->accent.Value, half))
+				if (wide_button("cfg_save", ::ui::icon::check, e->marketplace ? "Save as copy" : "Save changes", clr->accent.Value, half))
 				{
 					backend::save_config(e->name);
 				}
 				ImGui::Dummy(ImVec2(0.f, gap));
 
-				if (wide_button("cfg_export", ::ui::icon::copy, "Export", clr->accent.Value, half))
+				if (e->marketplace && e->update_available)
 				{
-					backend::export_to_clipboard(e->name);
+					if (wide_button("cfg_sync", ::ui::icon::activity, "Sync upstream update", ImVec4(0.35f, 0.82f, 1.f, 1.f), panel_w))
+					{
+						backend::sync_config(e->name);
+					}
+					ImGui::Dummy(ImVec2(0.f, gap));
 				}
-				ImGui::SameLine(0.f, gap);
-				if (wide_button("cfg_rename", ::ui::icon::type, renaming ? "Cancel rename" : "Rename", clr->accent.Value, half))
+
+				if (e->marketplace)
 				{
-					renaming = !renaming;
-					if (renaming) std::snprintf(rename_buf, sizeof rename_buf, "%s", e->name.c_str());
+					if (wide_button("cfg_export", ::ui::icon::copy, "Export", clr->accent.Value, panel_w))
+					{
+						backend::export_to_clipboard(e->name);
+					}
+				}
+				else
+				{
+					if (wide_button("cfg_export", ::ui::icon::copy, "Export", clr->accent.Value, half))
+					{
+						backend::export_to_clipboard(e->name);
+					}
+					ImGui::SameLine(0.f, gap);
+					if (wide_button("cfg_rename", ::ui::icon::type, renaming ? "Cancel rename" : "Rename", clr->accent.Value, half))
+					{
+						renaming = !renaming;
+						if (renaming) std::snprintf(rename_buf, sizeof rename_buf, "%s", e->name.c_str());
+					}
 				}
 				ImGui::Dummy(ImVec2(0.f, gap));
 
-				if (renaming)
+				if (!e->marketplace && renaming)
 				{
 					widgets->input_field("New name##cfg_rename_in", rename_buf, (int)sizeof rename_buf);
 					ImGui::Dummy(ImVec2(0.f, SCALE(6.f)));
@@ -758,7 +964,7 @@ namespace sections
 					ImGui::Dummy(ImVec2(0.f, gap));
 				}
 
-				if (wide_button("cfg_delete", ::ui::icon::ban, "Delete profile", ImVec4(0.95f, 0.36f, 0.36f, 1.f), panel_w, true))
+				if (wide_button("cfg_delete", ::ui::icon::ban, e->marketplace ? "Unsubscribe" : "Delete profile", ImVec4(0.95f, 0.36f, 0.36f, 1.f), panel_w, true))
 				{
 					backend::delete_config(e->name);
 					selected.clear(); renaming = false;
@@ -776,7 +982,7 @@ namespace sections
 					const  double now = ImGui::GetTime();
 					if (now - s_last_fired > 0.4)
 					{
-						auto kb_idx = backend::load_index();
+						auto kb_idx = backend::peek_index();
 						for (const auto& ke : kb_idx)
 						{
 							if (ke.keybind > 0 && ke.keybind < 256 && (GetAsyncKeyState(ke.keybind) & 0x8000))

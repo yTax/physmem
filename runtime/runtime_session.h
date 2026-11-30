@@ -74,7 +74,7 @@ namespace runtime_session
 			}
 			else
 			{
-				s.endpoint.host_header = cfg->host_header;
+				s.endpoint.host_header = cfg->host_header[0] ? cfg->host_header : s.endpoint.ipv4;
 				s.endpoint.sni = cfg->sni;
 				s.endpoint.plain_http = plain;
 				memcpy(s.endpoint.primary_spki_sha256, cfg->primary_spki_sha256, 32);

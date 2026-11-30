@@ -16,6 +16,8 @@ namespace cloud_configs
 		std::string body; // schema-2 JSON document as text
 		std::string author;
 		int revision = 0;
+		int pinned_revision = 0;
+		bool update_available = false;
 		bool autoload = false;
 		bool favorite = false;
 		bool marketplace = false;
@@ -32,5 +34,6 @@ namespace cloud_configs
 	bool import_share(const std::string& code, bool keep_own_binds, std::string* error);
 	bool import_library(const std::string& id_or_share, bool keep_own_binds,
 	                    std::string* error);
+	bool sync_library(const std::string& lib_id, Entry* out, std::string* error);
 	bool library(std::vector<Entry>* out, std::string* error);
 }

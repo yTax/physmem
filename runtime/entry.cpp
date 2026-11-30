@@ -59,6 +59,7 @@ namespace
 
 	auto restore_and_join() -> bool
 	{
+		if (auto fn = features::exploits::actions::config_shutdown) fn();
 		game::cleanup::restore_all();
 		bool joined = game::threads::stop_all(700);
 		overlay::shutdown();
@@ -86,15 +87,21 @@ namespace
 #endif
 		if (!ytxw_runtime_configure(&cfg))
 		{
+			if (handoff == &g_handoff) SecureZeroMemory(&g_handoff, sizeof(g_handoff));
 			runtime::request_stop();
 			return;
 		}
 		if (!ytxw_runtime_start(handoff, on_terminate))
 		{
+			if (handoff == &g_handoff) SecureZeroMemory(&g_handoff, sizeof(g_handoff));
 			runtime::request_stop();
 			return;
 		}
+#ifdef CLIENT_DEV_LOCAL
+		runtime_session::set_from_handoff(nullptr, &cfg, true);
+#else
 		runtime_session::set_from_handoff(handoff, &cfg, false);
+#endif
 		// The runtime copied every secret it needs into its own state.
 		if (handoff == &g_handoff) SecureZeroMemory(&g_handoff, sizeof(g_handoff));
 
@@ -158,9 +165,6 @@ int titan_dev_run()
 	// Offline: no server, WSS, RTSS, DPAPI, or Amice. Root pointers come from
 	// the local dev table when one is compiled in; feature offsets still come
 	// from fetch_offsets() against the running FiveM build.
-	YtxwRuntimeConfig cfg{};
-	ytxw_runtime_configure(&cfg);
-	runtime_session::set_from_handoff(nullptr, &cfg, true);
 	cheat_run(nullptr);
 	return 0;
 }

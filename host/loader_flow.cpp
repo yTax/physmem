@@ -309,6 +309,7 @@ namespace host
 		                  const ytxw::net::ReleaseInfo& release,
 		                  const ytxw::net::GrantsIssued& grants,
 		                  ytxw::YtxwHostMode mode, const ytxw::mapper::MappedImage& image,
+		                  std::atomic<bool>* cancel, const Notify& nf,
 		                  YtxwSessionHandoff* hand)
 		{
 			*hand = {};
@@ -324,6 +325,9 @@ namespace host
 			memcpy(hand->launch_grant, grant, 32);
 			memcpy(hand->transport_capability, cap, 32);
 			memcpy(hand->telemetry_token, tel, 32);
+			ytxw::crypto::SecureWipe(grant, sizeof(grant));
+			ytxw::crypto::SecureWipe(cap, sizeof(cap));
+			ytxw::crypto::SecureWipe(tel, sizeof(tel));
 			hand->version_code = release.version_code;
 
 			strncpy_s(hand->release_id, sizeof(hand->release_id), release.release_id.c_str(), _TRUNCATE);
@@ -336,14 +340,20 @@ namespace host
 			uint32_t pid = 0;
 			uint64_t base = 0;
 			size_t size = 0;
-			if (wait_for_game(&pid, &base, &size, nullptr))
+			if (!find_game(&pid, &base, &size))
+			{
+				notify(nf, "Waiting for FiveM...");
+			}
+			if (pid != 0 || wait_for_game(&pid, &base, &size, cancel))
 			{
 				hand->target_pid = pid;
 				hand->target_image_base = base;
 			}
-			ytxw::crypto::SecureWipe(grant, sizeof(grant));
-			ytxw::crypto::SecureWipe(cap, sizeof(cap));
-			ytxw::crypto::SecureWipe(tel, sizeof(tel));
+			if (cancelled(cancel))
+			{
+				ytxw::crypto::SecureWipe((uint8_t*)hand, sizeof(*hand));
+				return false;
+			}
 			return true;
 		}
 	}
@@ -438,20 +448,22 @@ namespace host
 
 		notify(nf, "Mapping runtime...");
 		ytxw::mapper::MappedImage image;
-		if (!ytxw::mapper::MapInProcess(opened.plaintext.data(), opened.plaintext.size(), &image))
+		bool mapped = ytxw::mapper::MapInProcess(opened.plaintext.data(), opened.plaintext.size(), &image);
+		ytxw::crypto::SecureWipe(opened.plaintext.data(), opened.plaintext.size());
+		opened.plaintext.clear();
+		if (!mapped)
 		{
 			fail(error, "map failed");
 			return false;
 		}
+		auto stop_hook = (ytxw::mapper::StopHookFn)ytxw::mapper::ResolveMappedExport(&image, "ytxw_module_stop");
+		if (stop_hook) ytxw::mapper::SetStopHook(&image, stop_hook, nullptr);
 		if (!ytxw::mapper::RunEntry(&image))
 		{
 			fail(error, "entry failed");
 			ytxw::mapper::PanicUnmap(&image, 500);
 			return false;
 		}
-
-		auto stop_hook = (ytxw::mapper::StopHookFn)ytxw::mapper::ResolveMappedExport(&image, "ytxw_module_stop");
-		if (stop_hook) ytxw::mapper::SetStopHook(&image, stop_hook, nullptr);
 
 		ytxw::net::GrantsIssued grants;
 		if (!client.IssueGrants(session.session_id, &grants))
@@ -460,11 +472,13 @@ namespace host
 			ytxw::mapper::PanicUnmap(&image, 500);
 			return false;
 		}
+		ytxw::crypto::SecureWipe((uint8_t*)tokens.access_token.data(), tokens.access_token.size());
+		ytxw::crypto::SecureWipe((uint8_t*)tokens.refresh_token.data(), tokens.refresh_token.size());
 
 		YtxwSessionHandoff hand{};
-		if (!fill_handoff(session, release, grants, mode, image, &hand))
+		if (!fill_handoff(session, release, grants, mode, image, cancel, nf, &hand))
 		{
-			fail(error, "handoff");
+			fail(error, cancelled(cancel) ? "cancelled" : "handoff");
 			ytxw::mapper::PanicUnmap(&image, 500);
 			return false;
 		}
