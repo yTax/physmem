@@ -1,65 +1,57 @@
-﻿# winphys-lab
+﻿# kernel-memory-lab
 
-Physical-memory lab: exact virtual-to-physical translation through a signed
-driver, module discovery, and a mock target to test against.
+A small research project around one question: on Windows 11 with memory
+integrity (HVCI) turned on, how far can a normal userland process get at
+another process's memory using nothing but a signed driver?
 
-Status: engine verified on Windows 11 25H2 (26200) with HVCI running. Reads,
-module walk and scan are proven end to end against `mock_game.exe`. The
-single-driver write path is designed but not implemented; writes currently go
-through a second signed driver.
+Turns out: all the way, if you pick the right driver and walk the page tables
+yourself.
 
-## Drivers
+This is a lab, not a product. Everything is tested against a mock process I
+wrote for it, so there is no game, no anti-cheat and no target involved.
 
-| driver | role | why |
-|---|---|---|
-| `DirectIo64.sys` (PassMark, `b147a26d…7841b4a`) | page tables + reads | maps `\Device\PhysicalMemory` with `ZwMapViewOfSection`, the only way to read page-table pages |
-| `ALSysIO64.sys` (ALCPU, `119c48b7…39d280`) | writes | 4-byte physical writes; optional, only when a feature needs to write |
+## What it does
 
-`DirectIo64` derives its device name from its service name (`\Device\%ws`), so a
-random service gives a random device and no fixed name to find. Its read IOCTL
-needs no authentication.
+1. loads a signed driver under a random service name and opens the device it
+   creates
+2. reads the first megabyte of physical memory and pulls the system CR3 out of
+   the boot stub Windows leaves there
+3. finds the target process's `EPROCESS` through the handle table and reads
+   its `DirectoryTableBase` (`+0x28`)
+4. walks the page tables, so any virtual address resolves to an exact physical
+   page
+5. resolves loaded modules from the PEB, scans their memory, reads fields
 
-Single-driver mode is possible. The write IOCTL (`0x8011E044`, `Flag=1`) is
-gated by an MD5 tag over a hard-coded key (`0xD2EA5CCDFC18499B`) plus a PCI
-vendor check. The gate can be disabled with the driver's own unauthenticated
-bit-clear IOCTL at RVA `0x3601`. Not implemented yet; it belongs in a VM first.
-
-## Layout
-
-```
-include/tb/directio.h   DirectIo64 client (map / unmap / read)
-include/tb/paging.h     CR3 walk over the physical reader
-include/tb/engine.h     attach, module, read, write, scan
-include/tb/driver.h     ALSysIO64 client (optional write backend)
-src/                    implementations
-tools/tbmap.cpp         CR3 probe: low stub -> ntoskrnl
-tools/tbengine.cpp      full test against the mock
-tools/tbcli.cpp         small manual front end
-tests/mock_game.cpp     target process with a known state page
-```
-
-## How it works
-
-1. load `DirectIo64.sys` under a random service name, open `\\.\<name>`
-2. read the low 1 MB, pull the system CR3 out of the processor start block
-3. handle table (`SystemExtendedHandleInformation`) gives the target `EPROCESS`
-4. read `EPROCESS+0x28` for the process CR3
-5. `PEB` -> `InMemoryOrderModuleList` -> module base and size
-6. translate any VA with a 4-level walk, read the page through the driver
-7. writes: translate, then 4-byte writes through the optional backend
-
-## Verified
+The mock "game" prints the address of its state struct. The engine reads it,
+matches its magic, and that's the whole loop.
 
 ```
 system cr3=1ae000
 nt=fffff80586200000 pa=11c000000 mz=5a4d
-eprocess va=ffffb90a2cb680c0
 process cr3=321208000
-peb=41355ef000 image_base=7ff654e60000
-module base=7ff654e60000 size=2b000 found=1
+module base=7ff654e60000 size=2b000
 state read=1 magic=47414d45 health=100
-state pa=348a74000 translated=1
-write=1 health=1337
+```
+
+## Why this driver
+
+`DirectIo64.sys` maps `\Device\PhysicalMemory` with `ZwMapViewOfSection`.
+Most drivers that advertise physical memory access use `MmMapIoSpace`, and the
+kernel refuses to apply that to page-table pages on modern Windows - so those
+drivers can read data pages, but not the tables that say where data lives.
+
+That one difference is the whole project.
+
+## Layout
+
+```
+include/tb/directio.h   driver client: map / unmap / read
+include/tb/paging.h     page-table walk over the physical reader
+include/tb/engine.h     attach, module, read, scan
+src/                    implementations
+tools/tbmap.cpp         CR3 probe: low stub -> ntoskrnl
+tools/tbengine.cpp      full run against the mock
+tests/mock_game.cpp     target process with a known state page
 ```
 
 ## Build
@@ -71,16 +63,31 @@ cmake --build build --config Release
 
 ## Run
 
-Elevated, with the drivers and `mock_game.exe` available:
+Elevated, with the driver image and `mock_game.exe` next to the binaries:
 
 ```
 build\Release\tbmap.exe --image C:\path\DirectIo64.sys --cr3
 build\Release\tbengine.exe --image C:\path\DirectIo64.sys
 ```
 
-## Limits
+`tbmap` prints the system CR3 and the physical address of `ntoskrnl`, which is
+the quickest way to check that translation works on a given machine.
 
-- 4-level paging only; LA57 not handled
-- the PFN/superfetch path was tried and dropped: image pages are absent and
-  lookups land on stale pages
-- driver hashes are known; this is a lab, not a stealth build
+## Status
+
+| | |
+|---|---|
+| read / translate / scan | done, verified |
+| writes | not wired; the write IOCTL is gated and needs the driver's own bit-clear to open up |
+| 5-level paging | not handled |
+
+## Notes
+
+- `MmMapIoSpace` cannot map page-table pages past Windows 10 1803. This is the
+  reason the usual "physical R/W" drivers are useless for translation.
+- The system CR3 lives at `+0xA0` in the `PROCESSOR_START_BLOCK` in the low
+  1 MB. Credit to MemProcFS for the offsets.
+- The superfetch VA-to-PA trick is a dead end on 25H2: image pages are missing
+  from the map and stale entries shadow real ones. Details in the older repo.
+- Writing to kernel memory you don't understand costs a bugcheck. Learned
+  twice.
