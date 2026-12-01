@@ -94,6 +94,7 @@ namespace
 		{
 			ytxw::net::PinnedEndpoint fallback;
 			product::fallback_endpoint(&fallback, ytxw::YTXW_HOST_SHARED_PROCESS);
+			product::cache_resolution(fallback.ipv4.c_str());
 			ok = attempt(fallback);
 		}
 
@@ -178,12 +179,17 @@ namespace
 
 	void panic()
 	{
-		g_active.store(false, std::memory_order_release);
-		if (!g_stage1.base) return;
+		if (!g_stage1.base)
+		{
+			g_active.store(false, std::memory_order_release);
+			return;
+		}
 		// PanicUnmap invokes the registered stop hook itself. Calling it here
-		// as well would let the 900 ms budget expire before the unmap runs,
-		// leaving g_active false while the image still owns live threads.
-		ytxw::mapper::PanicUnmap(&g_stage1, 900);
+		// as well would let the 900 ms budget expire before the unmap runs.
+		// Only report the session inactive once the image was actually freed;
+		// a refused unmap keeps F10 as a retry instead of hiding a live image.
+		if (ytxw::mapper::PanicUnmap(&g_stage1, 900))
+			g_active.store(false, std::memory_order_release);
 	}
 
 	DWORD WINAPI hotkey_loop(LPVOID)

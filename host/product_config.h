@@ -153,6 +153,14 @@ namespace product
 		detail::cache_clear();
 	}
 
+	// Records an address that just completed a pinned request, so the runtime
+	// stage reuses the working fallback instead of resolving the dead answer
+	// again in the same launch.
+	inline void cache_resolution(const char* ipv4)
+	{
+		if (ipv4 && ipv4[0]) detail::cache_store(ipv4, GetTickCount64());
+	}
+
 	// Resolves the loader hostname over DoH once (10 minute cache) and fills a
 	// pinned endpoint that carries the hostname for SNI/Host routing. Falls back
 	// to the compiled OVH address when DoH is unreachable or blocked, and can be

@@ -583,6 +583,7 @@ namespace host
 			product::invalidate_resolution();
 			ytxw::net::PinnedEndpoint fallback;
 			product::fallback_endpoint(&fallback, mode);
+			product::cache_resolution(fallback.ipv4.c_str());
 			client.SetEndpoint(fallback, false);
 			ep = fallback;
 		};
