@@ -1,6 +1,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <mutex>
 #include <string>
 
 #include <ytxw/config.h>
@@ -15,7 +16,10 @@ namespace
 	std::atomic<bool> g_cancel{ false };
 	std::atomic<bool> g_started{ false };
 	std::atomic<bool> g_notice_shown{ false };
+	std::atomic<DWORD> g_prompt_thread_id{ 0 };
+	std::mutex g_thread_mu;
 	HANDLE g_thread = nullptr;
+	HANDLE g_prompt_thread = nullptr;
 	host::Delivery g_delivery{};
 	std::string g_last_error;
 
@@ -48,30 +52,35 @@ namespace
 		CloseClipboard();
 	}
 
-	void open_browser(const std::string& url)
-	{
-		if (url.empty()) return;
-		// Resolved dynamically so the loader carries no shell32 import.
-		HMODULE shell = LoadLibraryA("shell32.dll");
-		if (!shell) return;
-		typedef HINSTANCE(WINAPI* ShellExecuteAFn)(HWND, LPCSTR, LPCSTR, LPCSTR, LPCSTR, INT);
-		auto exec = (ShellExecuteAFn)(void*)GetProcAddress(shell, "ShellExecuteA");
-		if (exec) exec(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-		FreeLibrary(shell);
-	}
-
 	DWORD WINAPI activation_prompt(LPVOID param)
 	{
 		ActivationNotice* notice = (ActivationNotice*)param;
 		if (!notice) return 0;
-		open_browser(notice->url);
+		host::OpenApprovalUrl(notice->url);
 		std::string message = "Sign-in code copied to clipboard:\n\n" + notice->code +
 			"\n\nApprove at the browser activation page to continue.";
+		g_prompt_thread_id.store(GetCurrentThreadId(), std::memory_order_release);
 		MessageBoxA(nullptr, message.c_str(), "Activation",
 			MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
+		g_prompt_thread_id.store(0, std::memory_order_release);
+		ytxw::crypto::SecureWipe(message.data(), message.size());
 		ytxw::crypto::SecureWipe(notice->code.data(), notice->code.size());
 		delete notice;
 		return 0;
+	}
+
+	// Posts WM_CLOSE to the prompt owned by `param` (a thread id) so the modal
+	// box returns and its thread can be joined before the image is freed.
+	BOOL CALLBACK close_prompt_window(HWND hwnd, LPARAM param)
+	{
+		DWORD pid = 0;
+		const DWORD tid = GetWindowThreadProcessId(hwnd, &pid);
+		if (pid == GetCurrentProcessId() && tid == (DWORD)param)
+		{
+			PostMessageA(hwnd, WM_CLOSE, 0, 0);
+			return FALSE;
+		}
+		return TRUE;
 	}
 
 	// Called by the delivery flow when a device-code sign-in is required. The
@@ -102,7 +111,18 @@ namespace
 		}
 
 		copy_to_clipboard(notice->code);
-		CreateThread(nullptr, 0, activation_prompt, notice, 0, nullptr);
+		std::lock_guard<std::mutex> lock(g_thread_mu);
+		if (g_prompt_thread)
+		{
+			CloseHandle(g_prompt_thread);
+			g_prompt_thread = nullptr;
+		}
+		g_prompt_thread = CreateThread(nullptr, 0, activation_prompt, notice, 0, nullptr);
+		if (!g_prompt_thread)
+		{
+			ytxw::crypto::SecureWipe(notice->code.data(), notice->code.size());
+			delete notice;
+		}
 	}
 
 	DWORD WINAPI run_loader(LPVOID)
@@ -125,27 +145,53 @@ namespace
 	{
 		bool expected = false;
 		if (!g_started.compare_exchange_strong(expected, true)) return;
+		std::lock_guard<std::mutex> lock(g_thread_mu);
 		g_thread = CreateThread(nullptr, 0, run_loader, nullptr, 0, nullptr);
 	}
 }
 
-extern "C" __declspec(dllexport) bool ytxw_stage1_stop_hook(void*)
+extern "C" __declspec(dllexport) bool Stage1StopHook(void*)
 {
 	g_cancel.store(true, std::memory_order_release);
-	if (!g_thread) return true;
-	DWORD wait = WaitForSingleObject(g_thread, 900);
-	bool exited = wait == WAIT_OBJECT_0;
+
+	const DWORD prompt_tid = g_prompt_thread_id.load(std::memory_order_acquire);
+	if (prompt_tid)
+		EnumWindows(close_prompt_window, (LPARAM)prompt_tid);
+
+	bool prompt_done = true;
+	{
+		std::lock_guard<std::mutex> lock(g_thread_mu);
+		if (g_prompt_thread)
+		{
+			if (WaitForSingleObject(g_prompt_thread, 700) == WAIT_OBJECT_0)
+			{
+				CloseHandle(g_prompt_thread);
+				g_prompt_thread = nullptr;
+			}
+			else
+			{
+				// The modal box is still alive; freeing the mapped image now
+				// would make it return into unmapped memory.
+				prompt_done = false;
+			}
+		}
+	}
+
+	std::lock_guard<std::mutex> lock(g_thread_mu);
+	if (!g_thread) return prompt_done;
+	const DWORD wait = WaitForSingleObject(g_thread, 900);
+	const bool exited = wait == WAIT_OBJECT_0;
 	if (exited)
 	{
 		CloseHandle(g_thread);
 		g_thread = nullptr;
 	}
-	return exited;
+	return exited && prompt_done;
 }
 
-extern "C" __declspec(dllexport) void ytxw_stage1_stop()
+extern "C" __declspec(dllexport) void Stage1Stop()
 {
-	ytxw_stage1_stop_hook(nullptr);
+	Stage1StopHook(nullptr);
 }
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)

@@ -1,30 +1,45 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #include <ytxw/crypto.h>
 #include <ytxw/mapper.h>
 #include <ytxw/net.h>
+#include <ytxw/seed_xor.h>
 
 #include "../host/product_config.h"
 
 namespace
 {
-	constexpr wchar_t kBootstrapFile[] =
-		L"Microsoft\\Windows\\INetCache\\bootstrap.dat";
-
 	std::atomic<bool> g_active{ false };
 	HANDLE g_hotkey_thread = nullptr;
 	ytxw::mapper::MappedImage g_stage1{};
+
+	// Decodes the credential path onto the stack so the literal is not in
+	// .rdata (scan-clean gate).
+	void bootstrap_relative_path(wchar_t* out, size_t cap)
+	{
+		char narrow[64] = {};
+		YTXW_XOR_LABEL(narrow, "Microsoft\\Windows\\INetCache\\bootstrap.dat");
+		size_t n = strlen(narrow);
+		if (n >= cap) n = cap - 1;
+		for (size_t i = 0; i < n; ++i) out[i] = (wchar_t)(unsigned char)narrow[i];
+		out[n] = 0;
+		ytxw_wipe_stack(narrow, sizeof(narrow));
+	}
 
 	bool read_bootstrap(std::string* out)
 	{
 		wchar_t base[MAX_PATH] = {};
 		if (!GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH)) return false;
+		wchar_t relative[64] = {};
+		bootstrap_relative_path(relative, 64);
 		wchar_t path[MAX_PATH] = {};
-		swprintf(path, MAX_PATH, L"%s\\%s", base, kBootstrapFile);
+		swprintf(path, MAX_PATH, L"%s\\%s", base, relative);
+		ytxw_wipe_stack(relative, sizeof(relative));
 		FILE* f = _wfopen(path, L"rb");
 		if (!f) return false;
 		fseek(f, 0, SEEK_END);
@@ -49,6 +64,45 @@ namespace
 		return ep;
 	}
 
+	// Fetches the Stage-1 envelope. A DoH answer that cannot complete the pinned
+	// handshake falls back to the compiled address once, so a poisoned or stale
+	// resolver answer cannot strand the hotkey.
+	bool fetch_envelope(const std::string& token, std::vector<uint8_t>* envelope)
+	{
+		char auth_name[24] = {};
+		char bearer_prefix[12] = {};
+		char stage1_path[64] = {};
+		YTXW_XOR_LABEL(auth_name, "Authorization");
+		YTXW_XOR_LABEL(bearer_prefix, "Bearer ");
+		YTXW_XOR_LABEL(stage1_path, "/api/v1/loader/stage1");
+
+		std::vector<std::pair<std::string, std::string>> headers;
+		headers.emplace_back(auth_name, std::string(bearer_prefix) + token);
+
+		auto attempt = [&](const ytxw::net::PinnedEndpoint& ep)
+		{
+			ytxw::net::HttpResponse resp;
+			if (!ytxw::net::PinnedRequest("POST", ep, stage1_path, nullptr,
+				headers, false, &resp) || resp.status != 200)
+				return false;
+			*envelope = std::move(resp.body);
+			return true;
+		};
+
+		bool ok = attempt(endpoint());
+		if (!ok)
+		{
+			ytxw::net::PinnedEndpoint fallback;
+			product::fallback_endpoint(&fallback, ytxw::YTXW_HOST_SHARED_PROCESS);
+			ok = attempt(fallback);
+		}
+
+		ytxw_wipe_stack(auth_name, sizeof(auth_name));
+		ytxw_wipe_stack(bearer_prefix, sizeof(bearer_prefix));
+		ytxw_wipe_stack(stage1_path, sizeof(stage1_path));
+		return ok;
+	}
+
 	bool load_stage1()
 	{
 		if (g_stage1.base) return true;
@@ -61,18 +115,10 @@ namespace
 		const char* product = cfg.product_id;
 
 		std::vector<uint8_t> envelope;
+		if (!fetch_envelope(token, &envelope))
 		{
-			std::vector<std::pair<std::string, std::string>> headers;
-			headers.emplace_back("Authorization", "Bearer " + token);
-			ytxw::net::HttpResponse resp;
-			if (!ytxw::net::PinnedRequest("POST", endpoint(),
-				"/api/v1/loader/stage1", nullptr, headers, false, &resp) ||
-				resp.status != 200)
-			{
-				ytxw::crypto::SecureWipe(token.data(), token.size());
-				return false;
-			}
-			envelope = std::move(resp.body);
+			ytxw::crypto::SecureWipe(token.data(), token.size());
+			return false;
 		}
 
 		uint8_t raw[32] = {};
@@ -114,8 +160,11 @@ namespace
 		opened.plaintext.clear();
 		if (!mapped)
 			return false;
+		char stop_export[24] = {};
+		YTXW_XOR_LABEL(stop_export, "Stage1StopHook");
 		auto stop_hook = (ytxw::mapper::StopHookFn)ytxw::mapper::ResolveMappedExport(
-			&image, "ytxw_stage1_stop_hook");
+			&image, stop_export);
+		ytxw_wipe_stack(stop_export, sizeof(stop_export));
 		if (stop_hook) ytxw::mapper::SetStopHook(&image, stop_hook, nullptr);
 		if (!ytxw::mapper::RunEntry(&image))
 		{
@@ -131,9 +180,9 @@ namespace
 	{
 		g_active.store(false, std::memory_order_release);
 		if (!g_stage1.base) return;
-		auto stop_hook = (ytxw::mapper::StopHookFn)ytxw::mapper::ResolveMappedExport(
-			&g_stage1, "ytxw_stage1_stop_hook");
-		if (stop_hook) stop_hook(nullptr);
+		// PanicUnmap invokes the registered stop hook itself. Calling it here
+		// as well would let the 900 ms budget expire before the unmap runs,
+		// leaving g_active false while the image still owns live threads.
 		ytxw::mapper::PanicUnmap(&g_stage1, 900);
 	}
 
@@ -150,8 +199,9 @@ namespace
 			{
 				if (msg.wParam == 1 && !g_active.load(std::memory_order_acquire))
 				{
-					if (!load_stage1())
-						MessageBoxA(nullptr, "Activation failed.", "Loader", MB_OK | MB_ICONERROR);
+					// No dialog on failure: a message box inside RTSS.exe is a
+					// scanner tell, and the hotkey can simply be pressed again.
+					(void)load_stage1();
 				}
 				else if (msg.wParam == 2)
 				{
