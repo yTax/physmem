@@ -19,6 +19,14 @@ namespace host
 
 	using Notify = std::function<void(const std::string&)>;
 
+	// Strict https:// URL validation for approval pages (no whitespace,
+	// quotes, control bytes, or non-ASCII).
+	bool SafeHttpsUrl(const std::string& url);
+
+	// Opens an approval URL at the desktop shell's integrity level when
+	// possible, so an elevated host never spawns an elevated browser.
+	bool OpenApprovalUrl(const std::string& url);
+
 	// Authenticates with the stored DPAPI refresh token (or device code),
 	// verifies the signed release, streams and opens the runtime envelope,
 	// manual-maps it, and invokes ytxw_module_start with a full handoff.

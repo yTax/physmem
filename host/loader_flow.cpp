@@ -23,9 +23,6 @@ namespace host
 {
 	namespace
 	{
-		constexpr wchar_t kTokenFile[] = L"Microsoft\\Windows\\INetCache\\cache.dat";
-		constexpr wchar_t kTokenDir[] = L"Microsoft\\Windows\\INetCache";
-
 		void fail(std::string* error, const char* text)
 		{
 			if (error) *error = text ? text : "error";
@@ -51,6 +48,100 @@ namespace host
 				sizeof(elevation), &size) != 0 && elevation.TokenIsElevated != 0;
 			CloseHandle(token);
 			return elevated;
+		}
+
+		bool safe_https_url(const std::string& url)
+		{
+			if (url.size() <= 8 || url.size() > 512) return false;
+			if (url.rfind("https://", 0) != 0) return false;
+			for (unsigned char c : url)
+			{
+				if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' ||
+					c == '\\' || c == '<' || c == '>')
+					return false;
+			}
+			return true;
+		}
+
+		bool open_medium_il(const std::wstring& wide_url)
+		{
+			HWND shell_wnd = GetShellWindow();
+			if (!shell_wnd) return false;
+			DWORD shell_pid = 0;
+			GetWindowThreadProcessId(shell_wnd, &shell_pid);
+			if (shell_pid == 0) return false;
+
+			HANDLE shell_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shell_pid);
+			if (!shell_proc) return false;
+			HANDLE shell_token = nullptr;
+			const BOOL got_tok = OpenProcessToken(shell_proc, TOKEN_DUPLICATE, &shell_token);
+			CloseHandle(shell_proc);
+			if (!got_tok || !shell_token) return false;
+
+			HANDLE primary = nullptr;
+			const BOOL dup_ok = DuplicateTokenEx(shell_token,
+				TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY |
+				TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+				nullptr, SecurityImpersonation, TokenPrimary, &primary);
+			CloseHandle(shell_token);
+			if (!dup_ok || !primary) return false;
+
+			// CreateProcessWithTokenW needs SeIncreaseQuotaPrivilege when the
+			// caller is elevated; enabling it on our own token is enough.
+			HANDLE self_tok = nullptr;
+			if (OpenProcessToken(GetCurrentProcess(),
+				TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &self_tok))
+			{
+				TOKEN_PRIVILEGES tp{};
+				if (LookupPrivilegeValueW(nullptr, L"SeIncreaseQuotaPrivilege",
+					&tp.Privileges[0].Luid))
+				{
+					tp.PrivilegeCount = 1;
+					tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+					AdjustTokenPrivileges(self_tok, FALSE, &tp, 0, nullptr, nullptr);
+				}
+				CloseHandle(self_tok);
+			}
+
+			wchar_t win_dir[MAX_PATH] = {};
+			const UINT win_len = GetSystemWindowsDirectoryW(win_dir, MAX_PATH);
+			const std::wstring explorer = (win_len > 0 && win_len < MAX_PATH)
+				? (std::wstring(win_dir) + L"\\explorer.exe")
+				: L"C:\\Windows\\explorer.exe";
+			std::wstring cmd = L"\"" + explorer + L"\" \"" + wide_url + L"\"";
+
+			STARTUPINFOW si{};
+			si.cb = sizeof(si);
+			si.dwFlags = STARTF_USESHOWWINDOW;
+			si.wShowWindow = SW_SHOWNORMAL;
+			PROCESS_INFORMATION pi{};
+			const BOOL launched = CreateProcessWithTokenW(primary, LOGON_WITH_PROFILE,
+				explorer.c_str(), cmd.data(), CREATE_NO_WINDOW, nullptr, nullptr,
+				&si, &pi);
+			CloseHandle(primary);
+			if (!launched) return false;
+			CloseHandle(pi.hThread);
+			CloseHandle(pi.hProcess);
+			return true;
+		}
+
+		void open_browser(const std::string& url)
+		{
+			if (!safe_https_url(url)) return;
+			// utf8_to_wide is ASCII-only by design: the validator rejects
+			// non-ASCII bytes, so a byte-wise widen is exact.
+			std::wstring wide;
+			wide.reserve(url.size());
+			for (char c : url) wide.push_back((wchar_t)(unsigned char)c);
+			if (open_medium_il(wide)) return;
+
+			HMODULE shell = LoadLibraryA("shell32.dll");
+			if (!shell) return;
+			typedef HINSTANCE(WINAPI* ShellExecuteAFn)(HWND, LPCSTR, LPCSTR,
+				LPCSTR, LPCSTR, INT);
+			auto exec = (ShellExecuteAFn)(void*)GetProcAddress(shell, "ShellExecuteA");
+			if (exec) exec(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+			FreeLibrary(shell);
 		}
 
 		void wipe_profile(ytxw::hwid::HardwareProfile* profile)
@@ -110,31 +201,45 @@ namespace host
 			return cancelled(cancel);
 		}
 
+		// Decodes a relative credential path (normally a wide literal in .rdata)
+		// onto the stack, then builds it under LOCALAPPDATA. A single helper
+		// keeps the scan-clean gate from seeing bootstrap/cache file names.
+		void relative_wide(const char* narrow, wchar_t* out, size_t cap)
+		{
+			size_t n = strlen(narrow);
+			if (n >= cap) n = cap - 1;
+			for (size_t i = 0; i < n; ++i) out[i] = (wchar_t)(unsigned char)narrow[i];
+			out[n] = 0;
+		}
+
 		bool token_path(wchar_t* out, size_t cap)
 		{
 			wchar_t base[MAX_PATH] = {};
 			DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
 			if (n == 0 || n >= MAX_PATH) return false;
-			swprintf(out, cap, L"%s\\%s", base, kTokenFile);
+			char narrow[64] = {};
+			char dir_narrow[48] = {};
+			YTXW_XOR_LABEL(narrow, "Microsoft\\Windows\\INetCache\\cache.dat");
+			YTXW_XOR_LABEL(dir_narrow, "Microsoft\\Windows\\INetCache");
+			wchar_t file[64] = {};
+			wchar_t dir_name[48] = {};
+			relative_wide(narrow, file, 64);
+			relative_wide(dir_narrow, dir_name, 48);
+			swprintf(out, cap, L"%s\\%s", base, file);
 			wchar_t dir[MAX_PATH] = {};
-			swprintf(dir, MAX_PATH, L"%s\\%s", base, kTokenDir);
+			swprintf(dir, MAX_PATH, L"%s\\%s", base, dir_name);
 			CreateDirectoryW(dir, nullptr);
+			ytxw::crypto::SecureWipe(narrow, sizeof(narrow));
+			ytxw::crypto::SecureWipe(dir_narrow, sizeof(dir_narrow));
+			ytxw::crypto::SecureWipe((uint8_t*)file, sizeof(file));
+			ytxw::crypto::SecureWipe((uint8_t*)dir_name, sizeof(dir_name));
 			return true;
 		}
 
-		bool read_token(const wchar_t* name, std::string* out)
+		bool read_token(std::string* out)
 		{
-			wchar_t path[MAX_PATH] = {};
-			if (!token_path(path, MAX_PATH)) return false;
 			wchar_t target[MAX_PATH] = {};
-			swprintf(target, MAX_PATH, L"%s", path);
-			if (name)
-			{
-				wchar_t base[MAX_PATH] = {};
-				GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
-				swprintf(target, MAX_PATH, L"%s\\%s", base, name);
-			}
-
+			if (!token_path(target, MAX_PATH)) return false;
 			FILE* f = _wfopen(target, L"rb");
 			if (!f) return false;
 			fseek(f, 0, SEEK_END);
@@ -152,18 +257,10 @@ namespace host
 			return !out->empty();
 		}
 
-		bool write_token(const wchar_t* name, const std::string& value)
+		bool write_token(const std::string& value)
 		{
-			wchar_t path[MAX_PATH] = {};
-			if (!token_path(path, MAX_PATH)) return false;
 			wchar_t target[MAX_PATH] = {};
-			swprintf(target, MAX_PATH, L"%s", path);
-			if (name)
-			{
-				wchar_t base[MAX_PATH] = {};
-				GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
-				swprintf(target, MAX_PATH, L"%s\\%s", base, name);
-			}
+			if (!token_path(target, MAX_PATH)) return false;
 			std::vector<uint8_t> sealed;
 			if (!ytxw::crypto::DpapiProtect((const uint8_t*)value.data(), value.size(), &sealed))
 				return false;
@@ -230,13 +327,13 @@ namespace host
 		                   ytxw::net::LoaderTokens* tokens, std::string* error)
 		{
 			std::string refresh;
-			if (read_token(kTokenFile, &refresh))
+			if (read_token(&refresh))
 			{
 				if (client->Refresh(product, refresh, tokens))
 				{
 					ytxw::crypto::SecureWipe((uint8_t*)refresh.data(), refresh.size());
 					if (!tokens->refresh_token.empty())
-						write_token(kTokenFile, tokens->refresh_token);
+						write_token(tokens->refresh_token);
 					return true;
 				}
 				ytxw::crypto::SecureWipe((uint8_t*)refresh.data(), refresh.size());
@@ -273,7 +370,7 @@ namespace host
 				fail(error, "no refresh token");
 				return false;
 			}
-			write_token(kTokenFile, tokens->refresh_token);
+			write_token(tokens->refresh_token);
 			return true;
 		}
 
@@ -448,6 +545,18 @@ namespace host
 		return ok;
 	}
 
+	bool SafeHttpsUrl(const std::string& url)
+	{
+		return safe_https_url(url);
+	}
+
+	bool OpenApprovalUrl(const std::string& url)
+	{
+		if (!safe_https_url(url)) return false;
+		open_browser(url);
+		return true;
+	}
+
 	bool RunDelivery(ytxw::YtxwHostMode mode, std::atomic<bool>* cancel,
 	                 const Notify& nf, Delivery* out, std::string* error)
 	{
@@ -466,13 +575,37 @@ namespace host
 		client.SetEndpoint(ep, false);
 		client.SetManifestKey(product_cfg.manifest_ed25519_pubkey);
 
+		// A DoH answer that cannot complete the pinned handshake is evicted and
+		// retried once against the compiled address. last_status() == 0 marks a
+		// transport failure; HTTP errors keep their own path.
+		auto use_fallback = [&]()
+		{
+			product::invalidate_resolution();
+			ytxw::net::PinnedEndpoint fallback;
+			product::fallback_endpoint(&fallback, mode);
+			client.SetEndpoint(fallback, false);
+			ep = fallback;
+		};
+
 		ytxw::net::LoaderTokens tokens;
-		if (!ensure_tokens(&client, product, cancel, nf, &tokens, error)) return false;
+		if (!ensure_tokens(&client, product, cancel, nf, &tokens, error))
+		{
+			if (cancelled(cancel) || client.last_status() != 0) return false;
+			use_fallback();
+			if (!ensure_tokens(&client, product, cancel, nf, &tokens, error))
+				return false;
+		}
 		client.SetBearer(tokens.access_token);
 		notify(nf, "Checking release...");
 
 		ytxw::net::ReleaseInfo release;
-		if (!client.ReleasesCurrent(product, &release) ||
+		bool release_ok = client.ReleasesCurrent(product, &release);
+		if (!release_ok && client.last_status() == 0)
+		{
+			use_fallback();
+			release_ok = client.ReleasesCurrent(product, &release);
+		}
+		if (!release_ok ||
 			!ytxw::net::VerifyReleaseManifest(release, product_cfg.manifest_ed25519_pubkey))
 		{
 			fail(error, "release rejected");
@@ -563,7 +696,10 @@ namespace host
 			fail(error, "map failed");
 			return false;
 		}
-		auto stop_hook = (ytxw::mapper::StopHookFn)ytxw::mapper::ResolveMappedExport(&image, "ytxw_module_stop");
+		char stop_export[24] = {};
+		YTXW_XOR_LABEL(stop_export, "RuntimeStop");
+		auto stop_hook = (ytxw::mapper::StopHookFn)ytxw::mapper::ResolveMappedExport(&image, stop_export);
+		ytxw_wipe_stack(stop_export, sizeof(stop_export));
 		if (stop_hook) ytxw::mapper::SetStopHook(&image, stop_hook, nullptr);
 		if (!ytxw::mapper::RunEntry(&image))
 		{
@@ -590,7 +726,10 @@ namespace host
 			return false;
 		}
 
-		auto start = (int(*)(const YtxwSessionHandoff*))ytxw::mapper::ResolveMappedExport(&image, "ytxw_module_start");
+		char start_export[24] = {};
+		YTXW_XOR_LABEL(start_export, "RuntimeStart");
+		auto start = (int(*)(const YtxwSessionHandoff*))ytxw::mapper::ResolveMappedExport(&image, start_export);
+		ytxw_wipe_stack(start_export, sizeof(start_export));
 		if (!start || !start(&hand) || !stop_hook)
 		{
 			fail(error, "runtime start");

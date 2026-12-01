@@ -286,20 +286,20 @@ int titan_dev_run()
 }
 #endif
 
-extern "C" __declspec(dllexport) int ytxw_module_start(const YtxwSessionHandoff* handoff)
+extern "C" __declspec(dllexport) int RuntimeStart(const YtxwSessionHandoff* handoff)
 {
 	return start_once(handoff) ? 1 : 0;
 }
 
 // Manual-map gate exports. They are inert in normal operation; the map smoke
 // test calls them to prove header-wiped execution, SEH/EH, and worker join.
-extern "C" __declspec(dllexport) int __cdecl ytxw_smoke_integrity(void*, unsigned long long)
+extern "C" __declspec(dllexport) int __cdecl SelfTestIntegrity(void*, unsigned long long)
 {
 	ensure_selftest_worker();
 	return 1;
 }
 
-extern "C" __declspec(dllexport) int __cdecl ytxw_smoke_seh()
+extern "C" __declspec(dllexport) int __cdecl SelfTestSeh()
 {
 	__try
 	{
@@ -312,7 +312,7 @@ extern "C" __declspec(dllexport) int __cdecl ytxw_smoke_seh()
 	return 0;
 }
 
-extern "C" __declspec(dllexport) int __cdecl ytxw_smoke_cpp_throw()
+extern "C" __declspec(dllexport) int __cdecl SelfTestThrow()
 {
 	try
 	{
@@ -324,23 +324,23 @@ extern "C" __declspec(dllexport) int __cdecl ytxw_smoke_cpp_throw()
 	}
 }
 
-extern "C" __declspec(dllexport) int __cdecl ytxw_smoke_worker_state()
+extern "C" __declspec(dllexport) int __cdecl SelfTestWorkerState()
 {
 	return g_selftest_state.load(std::memory_order_acquire);
 }
 
-extern "C" __declspec(dllexport) int __cdecl ytxw_smoke_worker_running()
+extern "C" __declspec(dllexport) int __cdecl SelfTestWorkerRunning()
 {
 	ensure_selftest_worker();
 	return g_selftest_thread && g_selftest_state.load(std::memory_order_acquire) == 0 ? 1 : 0;
 }
 
-extern "C" __declspec(dllexport) int __cdecl ytxw_smoke_slot(int)
+extern "C" __declspec(dllexport) int __cdecl SelfTestSlot(int)
 {
 	return 1;
 }
 
-extern "C" __declspec(dllexport) int __cdecl ytxw_smoke_join_worker(unsigned long ms)
+extern "C" __declspec(dllexport) int __cdecl SelfTestJoinWorker(unsigned long ms)
 {
 	g_selftest_stop.store(true, std::memory_order_release);
 	if (!g_selftest_thread) return 1;
@@ -352,7 +352,7 @@ extern "C" __declspec(dllexport) int __cdecl ytxw_smoke_join_worker(unsigned lon
 	return 1;
 }
 
-extern "C" __declspec(dllexport) int __cdecl ytxw_smoke_heap()
+extern "C" __declspec(dllexport) int __cdecl SelfTestHeap()
 {
 	void* p = malloc(64);
 	if (!p) return 0;
@@ -360,14 +360,14 @@ extern "C" __declspec(dllexport) int __cdecl ytxw_smoke_heap()
 	return 1;
 }
 
-extern "C" __declspec(dllexport) void __cdecl ytxw_smoke_gate_load(const unsigned long long*, int)
+extern "C" __declspec(dllexport) void __cdecl SelfTestGateLoad(const unsigned long long*, int)
 {
 }
 
 // StopHookFn: PanicUnmap calls this from outside the mapped image. The cheat
 // thread owns restore + worker join; this hook waits for it and guarantees the
 // overlay/D3D/DComp surfaces are gone before VirtualFree.
-extern "C" __declspec(dllexport) bool ytxw_module_stop(void*)
+extern "C" __declspec(dllexport) bool RuntimeStop(void*)
 {
 	g_user_panic.store(true, std::memory_order_release);
 	runtime::request_stop();

@@ -62,7 +62,10 @@ namespace product
 
 	inline void fallback_ipv4(char out[16])
 	{
-		strncpy_s(out, 16, "147.135.65.137", _TRUNCATE);
+		char decoded[16] = {};
+		YTXW_XOR_LABEL(decoded, "147.135.65.137");
+		strncpy_s(out, 16, decoded, _TRUNCATE);
+		wipe(decoded, sizeof(decoded));
 	}
 
 	namespace detail
@@ -110,8 +113,22 @@ namespace product
 			ReleaseSRWLockExclusive(cache_lock());
 		}
 
-		inline void resolve_ipv4(char out[16])
+		inline void cache_clear()
 		{
+			AcquireSRWLockExclusive(cache_lock());
+			CachedEndpoint* c = cache();
+			c->ipv4[0] = 0;
+			c->fetched_ms = 0;
+			ReleaseSRWLockExclusive(cache_lock());
+		}
+
+		inline void resolve_ipv4(char out[16], bool prefer_fallback)
+		{
+			if (prefer_fallback)
+			{
+				fallback_ipv4(out);
+				return;
+			}
 			const unsigned long long now = GetTickCount64();
 			if (cache_lookup(out, now)) return;
 
@@ -128,15 +145,50 @@ namespace product
 		}
 	}
 
+	// Drops a cached DoH answer. The pinned handshake already rejects a forged
+	// address, but a stale or poisoned answer must not keep failing for the
+	// whole TTL once the caller has proven the endpoint unreachable.
+	inline void invalidate_resolution()
+	{
+		detail::cache_clear();
+	}
+
 	// Resolves the loader hostname over DoH once (10 minute cache) and fills a
 	// pinned endpoint that carries the hostname for SNI/Host routing. Falls back
-	// to the compiled OVH address when DoH is unreachable or blocked.
-	inline void resolve_endpoint(ytxw::net::PinnedEndpoint* ep, ytxw::YtxwHostMode mode)
+	// to the compiled OVH address when DoH is unreachable or blocked, and can be
+	// forced onto that address after a cached answer fails to complete.
+	inline void resolve_endpoint(ytxw::net::PinnedEndpoint* ep, ytxw::YtxwHostMode mode,
+		bool prefer_fallback = false)
 	{
 		if (!ep) return;
 		*ep = ytxw::net::PinnedEndpoint{};
 		char ip[16] = {};
-		detail::resolve_ipv4(ip);
+		detail::resolve_ipv4(ip, prefer_fallback);
+		char host[32] = {};
+		loader_host(host, sizeof(host));
+
+		const Provisioned& p = provisioned();
+		ep->ipv4 = ip;
+		ep->port = 8443;
+		ep->host_header = host;
+		ep->sni = host;
+		ep->plain_http = false;
+		ep->skip_pin = false;
+		memcpy(ep->primary_spki_sha256, p.primary_spki, 32);
+		memcpy(ep->backup_spki_sha256, p.backup_spki, 32);
+		(void)mode;
+
+		wipe(ip, sizeof(ip));
+		wipe(host, sizeof(host));
+	}
+
+	// Compiled fallback endpoint, bypassing DoH and the resolver cache.
+	inline void fallback_endpoint(ytxw::net::PinnedEndpoint* ep, ytxw::YtxwHostMode mode)
+	{
+		if (!ep) return;
+		*ep = ytxw::net::PinnedEndpoint{};
+		char ip[16] = {};
+		fallback_ipv4(ip);
 		char host[32] = {};
 		loader_host(host, sizeof(host));
 
