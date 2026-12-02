@@ -97,9 +97,17 @@ namespace engine
 #endif
 
 			if (uint64_t occluded_queries = memory::impl::pattern_scan(xor_a("8D 41 FF 48 63 C8 48 8D 05 ? ? ? ? 48 C1 E1 07 48 03 C8 E9"), 0))
+			{
 				game::offsets::occluded_queries_array = memory::resolve_rip(occluded_queries + 6);
+			}
 			else if (uint64_t occluded_queries = memory::impl::pattern_scan(xor_a("48 8D 05 ? ? ? ? 48 C1 E1 ? 48 03 C8 0F 29 4C 24"), 0))
+			{
 				game::offsets::occluded_queries_array = memory::resolve_rip(occluded_queries);
+			}
+			else
+			{
+				DEV_LOG("fetch_offsets: occluded queries pattern missed");
+			}
 
 			if (uint64_t occ_check = memory::impl::pattern_scan(xor_a("8B 87 ? ? ? ? C1 E8 1D A8 01 ? ? 44 0F B6 76"), 0))
 			{

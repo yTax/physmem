@@ -184,6 +184,7 @@ namespace game::threads
 		while (!runtime::should_stop())
 		{
 			if (wait_or_stop(500)) break;
+			SAFE_TICK(invoker::natives::retry_setup);
 			SAFE_TICK(engine::impl::offsets_tick);
 			SAFE_TICK(inject::deferred_free::tick);
 			globals::def::foreground_window.store(import::call::get_foreground_window(), std::memory_order_relaxed);

@@ -270,6 +270,29 @@ namespace invoker::natives
 		return true;
 	}
 
+	// Attach can find grcWindow during FiveM's loading screen, before CitizenFX
+	// has populated its native handler vector. Retry for a couple of minutes
+	// without blocking the attach path.
+	inline std::atomic<int>      retry_attempts{ 0 };
+	inline std::atomic<uint64_t> retry_last_ms{ 0 };
+
+	inline auto retry_setup() -> void
+	{
+		if (queue_addr) return;
+		if (retry_attempts.load(std::memory_order_relaxed) >= 24) return;
+
+		const uint64_t now = GetTickCount64();
+		const uint64_t last = retry_last_ms.load(std::memory_order_relaxed);
+		if (last && now - last < 5000) return;
+
+		retry_last_ms.store(now, std::memory_order_relaxed);
+		retry_attempts.fetch_add(1, std::memory_order_relaxed);
+
+		// Do not let a worker observe a half-installed queue/cave.
+		std::lock_guard<std::mutex> g(call_mtx);
+		setup();
+	}
+
 	inline auto cleanup() -> void
 	{
 		const bool attached = queue_addr != 0 || slot_addr != 0;

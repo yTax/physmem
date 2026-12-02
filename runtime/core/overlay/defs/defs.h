@@ -86,8 +86,30 @@ namespace overlay
 			}
 
 			DXGI_SWAP_CHAIN_DESC1 sd = {};
-			sd.Width = 0;
-			sd.Height = 0;
+			// CreateSwapChainForComposition has no output window to infer a
+			// size from; Width/Height == 0 returns DXGI_ERROR_INVALID_CALL
+			// (0x887A0001). Use the overlay client area, then the stored size,
+			// then the monitor.
+			int swap_w = (int)overlay::utils::overlay_size.x;
+			int swap_h = (int)overlay::utils::overlay_size.y;
+			RECT client{};
+			if (window && GetClientRect(window, &client))
+			{
+				const int cw = client.right - client.left;
+				const int ch = client.bottom - client.top;
+				if (cw > 0 && ch > 0)
+				{
+					swap_w = cw;
+					swap_h = ch;
+				}
+			}
+			if (swap_w <= 0 || swap_h <= 0)
+			{
+				swap_w = GetSystemMetrics(SM_CXSCREEN);
+				swap_h = GetSystemMetrics(SM_CYSCREEN);
+			}
+			sd.Width = (UINT)swap_w;
+			sd.Height = (UINT)swap_h;
 			sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 			sd.Stereo = FALSE;
 			sd.SampleDesc.Count = 1;

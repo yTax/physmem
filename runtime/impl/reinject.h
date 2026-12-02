@@ -252,6 +252,8 @@ namespace reinject
 		invoker::natives::cave_addr  = 0;
 		invoker::natives::slot_addr  = 0;
 		invoker::natives::orig_func  = 0;
+		invoker::natives::retry_attempts.store(0, std::memory_order_relaxed);
+		invoker::natives::retry_last_ms.store(0, std::memory_order_relaxed);
 
 		game::names::def::net_id_to_names_ptr = 0;
 		game::names::def::resolve_attempted   = false;
@@ -291,9 +293,17 @@ namespace reinject
 				memory::def::process_handle = import::call::open_process(
 					PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION,
 					FALSE, globals::def::pid);
-				DEV_LOG("attach: OpenProcess pid=%lu handle=%p gle=%lu",
-					(unsigned long)globals::def::pid, memory::def::process_handle,
-					(unsigned long)import::call::get_last_error());
+				if (memory::def::process_handle)
+				{
+					DEV_LOG("attach: OpenProcess pid=%lu handle=%p ok",
+						(unsigned long)globals::def::pid, memory::def::process_handle);
+				}
+				else
+				{
+					DEV_LOG("attach: OpenProcess pid=%lu failed gle=%lu",
+						(unsigned long)globals::def::pid,
+						(unsigned long)import::call::get_last_error());
+				}
 			}
 			if (memory::def::process_handle) break;
 			if (runtime::wait_stop(1000) == WAIT_OBJECT_0) return;
