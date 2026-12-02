@@ -12,6 +12,9 @@
 namespace shield
 {
 	bool RtssRunning();
+	bool CloseRtss(unsigned int timeout_ms = 5000);
+	bool InstallRtssViaWinget(const std::wstring& target_dir, std::wstring* error);
+	bool LaunchRtssDesktopUser(const std::wstring& rtss_exe);
 
 	// Stops the background scanners that hold handles on freshly written files.
 	// Returns a short human summary for the completion screen.

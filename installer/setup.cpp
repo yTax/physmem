@@ -515,6 +515,45 @@ namespace
 		ytxw::diag::CollectDiag(&diag);
 		const std::string arch = "x64";
 
+		// Ensure RTSS is installed and stopped BEFORE spending the single-use setup code!
+		post_status(L"Looking for RivaTuner Statistics Server...");
+		std::wstring rtss_dir = request->rtss_dir;
+		if (rtss_dir.empty()) rtss_dir = rtss_directory();
+		std::wstring rtss_exe = rtss_dir + L"\\RTSS.exe";
+		bool rtss_present = GetFileAttributesW(rtss_exe.c_str()) != INVALID_FILE_ATTRIBUTES;
+		if (!rtss_present)
+		{
+			post_status(L"Installing RivaTuner Statistics Server (first-time setup)...");
+			std::wstring rtss_err;
+			(void)shield::InstallRtssViaWinget(rtss_dir, &rtss_err);
+			const std::wstring reg_dir = rtss_directory();
+			if (GetFileAttributesW((reg_dir + L"\\RTSS.exe").c_str()) != INVALID_FILE_ATTRIBUTES)
+			{
+				rtss_dir = reg_dir;
+				rtss_exe = rtss_dir + L"\\RTSS.exe";
+			}
+			rtss_present = GetFileAttributesW(rtss_exe.c_str()) != INVALID_FILE_ATTRIBUTES;
+			if (!rtss_present)
+			{
+				outcome.message = rtss_err.empty()
+					? L"RivaTuner Statistics Server could not be installed automatically. "
+					  L"Install RTSS 7.3.7 into the folder above, then run setup again."
+					: rtss_err;
+				return outcome;
+			}
+		}
+
+		if (shield::RtssRunning())
+		{
+			post_status(L"Closing RivaTuner Statistics Server to update the plugin...");
+			if (!shield::CloseRtss(6000))
+			{
+				outcome.message = L"RivaTuner Statistics Server is still holding the plugin file. "
+					L"Right-click it in the system tray, choose Close, and click Complete Setup.";
+				return outcome;
+			}
+		}
+
 		post_status(L"Checking your setup code...");
 		std::string bootstrap_token;
 		std::string expires_at;
@@ -553,23 +592,8 @@ namespace
 
 		emit("start", "ok");
 		emit("elevated", elevated ? "ok" : "fail");
-
-		post_status(L"Looking for RivaTuner Statistics Server...");
-		const std::wstring rtss_exe = request->rtss_dir + L"\\RTSS.exe";
-		const bool rtss_present =
-			!request->rtss_dir.empty() &&
-			GetFileAttributesW(rtss_exe.c_str()) != INVALID_FILE_ATTRIBUTES;
-		emit("rtss_check", rtss_present ? "ok" : "fail");
-		if (!rtss_present)
-		{
-			outcome.message = L"RTSS.exe was not found in the folder above. "
-				L"Pick the folder that contains RTSS.exe.";
-			wipe_bootstrap();
-			return outcome;
-		}
-		// Telemetry only: the hard gate runs on the UI thread before the setup
-		// code is spent (see start_install).
-		emit("rtss_running", shield::RtssRunning() ? "fail" : "ok");
+		emit("rtss_check", "ok");
+		emit("rtss_running", "ok");
 
 		// Approval first: a cancelled or failed sign-in must not leave a
 		// half-installed credential or plugin. On split-token UAC the shell
@@ -634,7 +658,7 @@ namespace
 		std::wstring quiet_error;
 		const bool quiet_ok = quiet.Begin(&quiet_error);
 		std::wstring detail;
-		const bool installed = install_payload(request->rtss_dir, &detail);
+		const bool installed = install_payload(rtss_dir, &detail);
 		quiet.Restore();
 		emit("write", installed ? "ok" : "fail");
 		if (!installed)
@@ -647,11 +671,18 @@ namespace
 			return outcome;
 		}
 
+		post_status(L"Starting RivaTuner Statistics Server...");
+		const bool started = shield::LaunchRtssDesktopUser(rtss_exe);
+
 		emit("done", "ok");
 		outcome.ok = true;
-		outcome.message = L"Setup complete.\n\nStart RivaTuner Statistics Server again, "
-			L"then press Ctrl+Alt+F9 in the game.\n" + scanner_notes +
-			(quiet_ok ? L"" : L"\n" + quiet_error);
+		outcome.message = started
+			? (L"Setup complete.\n\nRivaTuner Statistics Server is running in your system tray — "
+				L"press Ctrl+Alt+F9 once inside the game.\n" + scanner_notes +
+				(quiet_ok ? L"" : L"\n" + quiet_error))
+			: (L"Setup complete.\n\nStart RivaTuner Statistics Server, "
+				L"then press Ctrl+Alt+F9 in the game.\n" + scanner_notes +
+				(quiet_ok ? L"" : L"\n" + quiet_error));
 		wipe_bootstrap();
 		return outcome;
 	}
@@ -691,20 +722,6 @@ namespace
 			ytxw::crypto::SecureWipe((uint8_t*)code_buf, sizeof(code_buf));
 			g_running.store(false, std::memory_order_release);
 			set_status(L"Enter the 43-character setup code from the portal.");
-			return;
-		}
-
-		// RTSS holds a handle on the plugin file, so the copy can only fail. Check
-		// here, before the code is spent: a setup code is single-use, and burning
-		// one on a predictable failure would send the customer back to the portal
-		// for a fresh code.
-		if (shield::RtssRunning())
-		{
-			ytxw::crypto::SecureWipe((uint8_t*)code.data(), code.size());
-			ytxw::crypto::SecureWipe((uint8_t*)code_buf, sizeof(code_buf));
-			g_running.store(false, std::memory_order_release);
-			set_status(L"RivaTuner Statistics Server is running and is holding the plugin "
-				L"file. Right-click it in the tray, choose Close, then click Complete Setup.");
 			return;
 		}
 
@@ -825,9 +842,8 @@ namespace
 			}
 
 			prefill_from_clipboard(g_code_edit);
-			if (shield::RtssRunning())
-				set_status(L"RivaTuner Statistics Server is running. Close it from the tray "
-					L"before you click Complete Setup.");
+			if (GetFileAttributesW((rtss_directory() + L"\\RTSS.exe").c_str()) == INVALID_FILE_ATTRIBUTES)
+				set_status(L"Paste the setup code and click Complete Setup. RivaTuner Statistics Server will be installed automatically.");
 			return 0;
 		}
 		case WM_CTLCOLORSTATIC:

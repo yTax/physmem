@@ -10,10 +10,12 @@
 #include "shield.h"
 
 #include <windows.h>
+#include <shlobj.h>
 #include <tlhelp32.h>
 #include <winsvc.h>
 
 #include <cwchar>
+#include <string>
 
 namespace shield
 {
@@ -126,6 +128,246 @@ namespace shield
 	bool RtssRunning()
 	{
 		return process_running(L"RTSS.exe");
+	}
+
+	namespace
+	{
+		BOOL CALLBACK close_pid_windows(HWND hwnd, LPARAM lp)
+		{
+			const DWORD wanted = (DWORD)lp;
+			DWORD pid = 0;
+			GetWindowThreadProcessId(hwnd, &pid);
+			if (pid == wanted)
+				PostMessageW(hwnd, WM_CLOSE, 0, 0);
+			return TRUE;
+		}
+	}
+
+	bool CloseRtss(unsigned int timeout_ms)
+	{
+		static const wchar_t* const kTargets[] = {
+			L"RTSS.exe",
+			L"RTSSHooksLoader64.exe",
+			L"RTSSHooksLoader.exe",
+			L"EncoderServer64.exe",
+			L"EncoderServer.exe",
+		};
+		if (!RtssRunning()) return true;
+
+		HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+		if (snap != INVALID_HANDLE_VALUE)
+		{
+			PROCESSENTRY32W pe = {};
+			pe.dwSize = sizeof(pe);
+			if (Process32FirstW(snap, &pe))
+			{
+				do
+				{
+					if (_wcsicmp(pe.szExeFile, L"RTSS.exe") == 0)
+						EnumWindows(close_pid_windows, (LPARAM)pe.th32ProcessID);
+				} while (Process32NextW(snap, &pe));
+			}
+			CloseHandle(snap);
+		}
+
+		const DWORD gentle = timeout_ms > 2000 ? 2000 : timeout_ms / 2;
+		for (DWORD waited = 0; waited < gentle; waited += 100)
+		{
+			if (!RtssRunning()) return true;
+			Sleep(100);
+		}
+
+		snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+		if (snap != INVALID_HANDLE_VALUE)
+		{
+			PROCESSENTRY32W pe = {};
+			pe.dwSize = sizeof(pe);
+			if (Process32FirstW(snap, &pe))
+			{
+				do
+				{
+					for (const wchar_t* name : kTargets)
+					{
+						if (_wcsicmp(pe.szExeFile, name) == 0)
+						{
+							HANDLE proc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
+							if (proc)
+							{
+								TerminateProcess(proc, 0);
+								WaitForSingleObject(proc, 1500);
+								CloseHandle(proc);
+							}
+							break;
+						}
+					}
+				} while (Process32NextW(snap, &pe));
+			}
+			CloseHandle(snap);
+		}
+
+		for (DWORD waited = 0; waited < 2000; waited += 100)
+		{
+			if (!RtssRunning()) return true;
+			Sleep(100);
+		}
+		return !RtssRunning();
+	}
+
+	namespace
+	{
+		bool open_shell_primary_token(HANDLE* out_primary)
+		{
+			if (!out_primary) return false;
+			*out_primary = nullptr;
+			HWND shell = GetShellWindow();
+			if (!shell) return false;
+			DWORD pid = 0;
+			GetWindowThreadProcessId(shell, &pid);
+			if (!pid) return false;
+			HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+			if (!proc) return false;
+			HANDLE tok = nullptr;
+			const BOOL got_tok = OpenProcessToken(proc, TOKEN_QUERY | TOKEN_DUPLICATE, &tok);
+			CloseHandle(proc);
+			if (!got_tok) return false;
+			HANDLE primary = nullptr;
+			const BOOL dup = DuplicateTokenEx(tok,
+				TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY |
+				TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+				nullptr, SecurityImpersonation, TokenPrimary, &primary);
+			CloseHandle(tok);
+			if (!dup) return false;
+			*out_primary = primary;
+			return true;
+		}
+
+		void enable_increase_quota()
+		{
+			HANDLE self_tok = nullptr;
+			if (!OpenProcessToken(GetCurrentProcess(),
+				TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &self_tok))
+				return;
+			TOKEN_PRIVILEGES tp{};
+			if (LookupPrivilegeValueW(nullptr, L"SeIncreaseQuotaPrivilege", &tp.Privileges[0].Luid))
+			{
+				tp.PrivilegeCount = 1;
+				tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+				AdjustTokenPrivileges(self_tok, FALSE, &tp, 0, nullptr, nullptr);
+			}
+			CloseHandle(self_tok);
+		}
+	}
+
+	bool InstallRtssViaWinget(const std::wstring& target_dir, std::wstring* error)
+	{
+		std::wstring winget_exe = L"winget.exe";
+		HANDLE shell_primary = nullptr;
+		if (open_shell_primary_token(&shell_primary))
+		{
+			PWSTR local = nullptr;
+			if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, shell_primary, &local)) && local)
+			{
+				const std::wstring candidate = std::wstring(local) +
+					L"\\Microsoft\\WindowsApps\\winget.exe";
+				CoTaskMemFree(local);
+				if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES)
+					winget_exe = candidate;
+			}
+			CloseHandle(shell_primary);
+		}
+		else
+		{
+			wchar_t local[MAX_PATH] = {};
+			if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH) > 0)
+			{
+				const std::wstring candidate = std::wstring(local) +
+					L"\\Microsoft\\WindowsApps\\winget.exe";
+				if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES)
+					winget_exe = candidate;
+			}
+		}
+
+		std::wstring cmd = L"\"" + winget_exe +
+			L"\" install --id Guru3D.RTSS --exact --source winget --silent "
+			L"--accept-package-agreements --accept-source-agreements --disable-interactivity";
+		if (!target_dir.empty())
+			cmd += L" --location \"" + target_dir + L"\"";
+
+		STARTUPINFOW si = {};
+		si.cb = sizeof(si);
+		si.dwFlags = STARTF_USESHOWWINDOW;
+		si.wShowWindow = SW_HIDE;
+		PROCESS_INFORMATION pi = {};
+		if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+			CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+		{
+			if (error)
+				*error = L"Windows Package Manager (winget) could not be started to install "
+					L"RivaTuner Statistics Server automatically. Install RTSS 7.3.7 and click Complete Setup.";
+			return false;
+		}
+		CloseHandle(pi.hThread);
+		const DWORD wait_rc = WaitForSingleObject(pi.hProcess, 180000);
+		DWORD exit_code = 1;
+		GetExitCodeProcess(pi.hProcess, &exit_code);
+		CloseHandle(pi.hProcess);
+		if (wait_rc != WAIT_OBJECT_0)
+		{
+			if (error)
+				*error = L"Automatic RivaTuner Statistics Server installation timed out.";
+			return false;
+		}
+		(void)exit_code;
+		return true;
+	}
+
+	bool LaunchRtssDesktopUser(const std::wstring& rtss_exe)
+	{
+		if (rtss_exe.empty() || GetFileAttributesW(rtss_exe.c_str()) == INVALID_FILE_ATTRIBUTES)
+			return false;
+		if (RtssRunning()) return true;
+
+		std::wstring work_dir = rtss_exe;
+		const size_t slash = work_dir.find_last_of(L"\\/");
+		if (slash != std::wstring::npos) work_dir.resize(slash);
+
+		enable_increase_quota();
+		HANDLE primary = nullptr;
+		if (open_shell_primary_token(&primary))
+		{
+			wchar_t win_dir[MAX_PATH] = {};
+			const UINT win_len = GetSystemWindowsDirectoryW(win_dir, MAX_PATH);
+			const std::wstring explorer = (win_len > 0 && win_len < MAX_PATH)
+				? (std::wstring(win_dir) + L"\\explorer.exe")
+				: L"C:\\Windows\\explorer.exe";
+			std::wstring cmd = L"\"" + explorer + L"\" \"" + rtss_exe + L"\"";
+			STARTUPINFOW si = {};
+			si.cb = sizeof(si);
+			si.dwFlags = STARTF_USESHOWWINDOW;
+			si.wShowWindow = SW_SHOWNORMAL;
+			PROCESS_INFORMATION pi = {};
+			const BOOL launched = CreateProcessWithTokenW(primary, LOGON_WITH_PROFILE,
+				explorer.c_str(), cmd.data(), CREATE_NO_WINDOW, nullptr,
+				work_dir.empty() ? nullptr : work_dir.c_str(), &si, &pi);
+			CloseHandle(primary);
+			if (launched)
+			{
+				CloseHandle(pi.hThread);
+				CloseHandle(pi.hProcess);
+				return true;
+			}
+		}
+
+		std::wstring cmd = L"\"" + rtss_exe + L"\"";
+		STARTUPINFOW si = {};
+		si.cb = sizeof(si);
+		PROCESS_INFORMATION pi = {};
+		if (!CreateProcessW(rtss_exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+			0, nullptr, work_dir.empty() ? nullptr : work_dir.c_str(), &si, &pi))
+			return false;
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+		return true;
 	}
 
 	std::wstring QuietScanners()
