@@ -18,8 +18,18 @@ namespace overlay
 		inline char class_name[32] = {};
 		inline bool class_registered = false;
 
+		// Never activate the overlay when it is clicked: FiveM must keep the
+		// foreground/raw-input focus while the menu is open. When the menu is
+		// closed, WS_EX_TRANSPARENT sends clicks straight back to the game.
+		constexpr LONG_PTR ex_base =
+			WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+		constexpr LONG_PTR ex_click_through = ex_base | WS_EX_TRANSPARENT;
+
 		LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 		{
+			if (msg == WM_MOUSEACTIVATE)
+				return MA_NOACTIVATE;
+
 			if (msg == WM_INPUT)
 			{
 				UINT size = 0;
@@ -112,7 +122,7 @@ namespace overlay
 			class_registered = true;
 
 			globals::def::overlay_window = import::call::create_window_ex_a(
-				WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+				overlay::window::ex_click_through,
 				class_name, class_name,
 				WS_POPUP | WS_VISIBLE,
 				win_x, win_y, win_w, win_h,
@@ -761,7 +771,7 @@ namespace overlay
 		if (globals::def::overlay_window)
 		{
 			SetWindowLongPtrA(globals::def::overlay_window, GWL_EXSTYLE,
-				WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP);
+				overlay::window::ex_base);
 		}
 		DEV_LOG("overlay::initialize: dev menu forced open");
 #endif
@@ -993,15 +1003,13 @@ namespace overlay
 
 						HWND hOver = globals::def::overlay_window;
 						HWND hGame = globals::def::game_window;
-						const LONG_PTR ex_base = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
 						if (overlay::utils::menu_opened)
 						{
-							SetWindowLongPtrA(hOver, GWL_EXSTYLE, ex_base);
-							SetForegroundWindow(hOver);
+							SetWindowLongPtrA(hOver, GWL_EXSTYLE, overlay::window::ex_base);
 						}
 						else
 						{
-							SetWindowLongPtrA(hOver, GWL_EXSTYLE, ex_base | WS_EX_TRANSPARENT);
+							SetWindowLongPtrA(hOver, GWL_EXSTYLE, overlay::window::ex_click_through);
 							if (hGame) SetForegroundWindow(hGame);
 						}
 					}
@@ -1041,7 +1049,7 @@ namespace overlay
 							DEV_LOG("overlay: menu closed");
 							HWND hOver = globals::def::overlay_window;
 							HWND hGame = globals::def::game_window;
-							SetWindowLongPtrA(hOver, GWL_EXSTYLE, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP);
+							SetWindowLongPtrA(hOver, GWL_EXSTYLE, overlay::window::ex_click_through);
 							if (hGame) SetForegroundWindow(hGame);
 						}
 					}
