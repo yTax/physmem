@@ -249,6 +249,12 @@ namespace reinject
 		}
 		if (runtime::should_stop()) return;
 
+		// Resolve the retained sealed init_blob against the live game's ASLR
+		// base before any slot is read. Handles both a pre-game launch (the
+		// runtime started with target_pid == 0) and a mid-session FiveM restart.
+		ytxw_runtime_attach_target(globals::def::pid,
+			memory::def::module_base);
+
 		game::runtime_slots::refresh();
 		engine::impl::fetch_offsets();
 

@@ -172,10 +172,23 @@ namespace invoker::natives
 	inline uint64_t  slot_addr  = 0;
 	inline uint64_t  orig_func  = 0;
 	inline std::mutex call_mtx;
+	// Set when a timed-out call left the remote queue in an unknown state.
+	// Further writes would race a game thread that may still consume Q_ARGS.
+	inline bool queue_wedged = false;
+
+	inline auto note_timeout() -> void
+	{
+		if (!queue_addr) return;
+		memory::write<uint8_t>(queue_addr + Q_READY, 0);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		if (!memory::read<uint8_t>(queue_addr + Q_DONE))
+			queue_wedged = true;
+	}
 
 	inline auto setup() -> bool
 	{
 		if (queue_addr) return true;
+		queue_wedged = false;
 
 		auto core = memory::get_module_by_name("citizen-scripting-core.dll");
 		if (!core.base) return false;
@@ -252,6 +265,7 @@ namespace invoker::natives
 		if (queue_addr) inject::shellcode::free_remote(queue_addr);
 
 		queue_addr = cave_addr = slot_addr = orig_func = 0;
+		queue_wedged = false;
 	}
 
 	inline auto invoke_raw(uint64_t hash, const uint64_t* args, size_t argc, int timeout_ms = 2000) -> uint64_t
@@ -259,6 +273,7 @@ namespace invoker::natives
 		if (!queue_addr || argc > 16) return 0;
 
 		std::lock_guard g(call_mtx);
+		if (queue_wedged) return 0;
 
 		for (size_t i = 0; i < argc; i++)
 			memory::write<uint64_t>(queue_addr + Q_ARGS + i * 8, args[i]);
@@ -275,6 +290,7 @@ namespace invoker::natives
 			if (memory::read<uint8_t>(queue_addr + Q_DONE))
 				return memory::read<uint64_t>(queue_addr + Q_RESULT);
 		}
+		note_timeout();
 		return 0;
 	}
 
@@ -283,6 +299,7 @@ namespace invoker::natives
 		if (!queue_addr || !hash || argc > 16) return 0;
 
 		std::lock_guard g(call_mtx);
+		if (queue_wedged) return 0;
 
 		for (size_t i = 0; i < argc; i++)
 			memory::write<uint64_t>(queue_addr + Q_ARGS + i * 8, args[i]);
@@ -300,6 +317,7 @@ namespace invoker::natives
 			if (memory::read<uint8_t>(queue_addr + Q_DONE))
 				return memory::read<uint64_t>(queue_addr + Q_HANDLER);
 		}
+		note_timeout();
 		return 0;
 	}
 
@@ -321,6 +339,7 @@ namespace invoker::natives
 		if (!queue_addr || !fn || argc > RAW_MAX_ARGS) return 0;
 
 		std::lock_guard g(call_mtx);
+		if (queue_wedged) return 0;
 
 		for (size_t i = 0; i < argc; i++)
 			memory::write<uint64_t>(queue_addr + Q_ARGS + i * 8, args[i]);
@@ -337,6 +356,7 @@ namespace invoker::natives
 			if (memory::read<uint8_t>(queue_addr + Q_DONE))
 				return memory::read<uint64_t>(queue_addr + Q_RESULT);
 		}
+		note_timeout();
 		return 0;
 	}
 

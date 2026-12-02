@@ -285,27 +285,57 @@ namespace host
 			return ytxw::crypto::Base64UrlDecodeStrict(s.data(), s.size(), out, cap, len);
 		}
 
+		bool is_game_process_name(const wchar_t* exe_name)
+		{
+			if (!exe_name || !exe_name[0]) return false;
+			wchar_t name[MAX_PATH] = {};
+			wcsncpy_s(name, exe_name, _TRUNCATE);
+			_wcslwr_s(name, wcslen(name) + 1);
+
+			// The launcher and the embedded browser are never the render
+			// process, even though both carry a FiveM-ish image name.
+			if (wcscmp(name, L"fivem.exe") == 0) return false;
+			if (wcsstr(name, L"chromebrowser")) return false;
+			return wcsstr(name, L"gtaprocess.exe") != nullptr ||
+			       wcsstr(name, L"gameprocess.exe") != nullptr;
+		}
+
+		uint32_t select_game_process(const GameCandidate* candidates, size_t count)
+		{
+			uint32_t chosen = 0;
+			uint32_t best_threads = 0;
+			for (size_t i = 0; i < count; ++i)
+			{
+				if (!candidates[i].pid) continue;
+				if (candidates[i].threads > best_threads)
+				{
+					best_threads = candidates[i].threads;
+					chosen = candidates[i].pid;
+				}
+			}
+			return chosen;
+		}
+
 		bool find_game(uint32_t* pid, uint64_t* base, size_t* size)
 		{
 			*pid = 0; *base = 0; *size = 0;
 			HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
 			if (snap == INVALID_HANDLE_VALUE) return false;
+
+			std::vector<GameCandidate> candidates;
 			PROCESSENTRY32W pe = {};
 			pe.dwSize = sizeof(pe);
-			uint32_t chosen = 0;
 			if (Process32FirstW(snap, &pe))
 			{
 				do
 				{
-					if (!wcsstr(pe.szExeFile, L"FiveM") &&
-						!wcsstr(pe.szExeFile, L"GTAProcess") &&
-						!wcsstr(pe.szExeFile, L"GameProcess"))
-						continue;
-					chosen = pe.th32ProcessID;
-					break;
+					if (!is_game_process_name(pe.szExeFile)) continue;
+					candidates.push_back({ pe.th32ProcessID, pe.cntThreads });
 				} while (Process32NextW(snap, &pe));
 			}
 			CloseHandle(snap);
+
+			const uint32_t chosen = select_game_process(candidates.data(), candidates.size());
 			if (!chosen) return false;
 
 			HANDLE mods = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, chosen);
@@ -318,8 +348,9 @@ namespace host
 				*size = me.modBaseSize;
 			}
 			CloseHandle(mods);
+			if (!*base) return false;
 			*pid = chosen;
-			return *base != 0;
+			return true;
 		}
 
 		bool ensure_tokens(ytxw::net::LoaderClient* client, const std::string& product,
@@ -382,11 +413,24 @@ namespace host
 		                  std::string* error)
 		{
 			ytxw::crypto::DeviceKey key;
-			if (!key.OpenPersisted() && !key.OpenSoftwareMode())
+#ifdef CLIENT_DEV_LOCAL
+			// Dev/test builds keep the user key store untouched and use the
+			// ephemeral software key.
+			if (!key.OpenSoftwareMode() && !key.OpenPersisted())
 			{
 				fail(error, "device key unavailable");
 				return false;
 			}
+#else
+			// The persisted CNG key is created on first approval and lives in
+			// the user's key store. Silent ephemeral fallback would let every
+			// launch present a new identity, so Release fails closed.
+			if (!key.OpenPersisted() || !key.IsHardwareBacked())
+			{
+				fail(error, "hardware device key unavailable");
+				return false;
+			}
+#endif
 			char spki[160] = {};
 			if (!key.SpkiB64Url(spki, sizeof(spki)))
 			{
@@ -451,7 +495,29 @@ namespace host
 				fail(error, "device register");
 				return false;
 			}
+
+			// DeviceRegister consumes its challenge. CreateSession requires an
+			// unconsumed proof, so ask for a second challenge and sign it with
+			// the same live key before the server sees a session request.
+			ytxw::net::DeviceChallenge session_challenge;
+			if (!client->DeviceChallengeIssue(product, spki, &session_challenge))
+			{
+				wipe_profile(&profile);
+				fail(error, "session challenge");
+				return false;
+			}
+			std::string session_sig;
+			if (!ytxw::net::BuildDeviceProofSignature(&key,
+				session_challenge.challenge, 1, core_b64, full_b64, &session_sig))
+			{
+				wipe_profile(&profile);
+				fail(error, "session proof");
+				return false;
+			}
+
 			wire.device_id = device_id;
+			wire.challenge = session_challenge.challenge;
+			wire.signature_b64 = session_sig;
 			*proof = wire;
 			*profile_out = std::move(profile);
 			*core_b64_out = core_b64;
@@ -459,18 +525,6 @@ namespace host
 			ytxw::crypto::SecureWipe(core, sizeof(core));
 			ytxw::crypto::SecureWipe(full, sizeof(full));
 			return true;
-		}
-
-		bool wait_for_game(uint32_t* pid, uint64_t* base, size_t* size,
-		                   std::atomic<bool>* cancel)
-		{
-			for (int i = 0; i < 300; ++i)
-			{
-				if (cancelled(cancel)) return false;
-				if (find_game(pid, base, size)) return true;
-				std::this_thread::sleep_for(std::chrono::milliseconds(200));
-			}
-			return false;
 		}
 
 		bool fill_handoff(const ytxw::net::SessionCreated& session,
@@ -505,18 +559,16 @@ namespace host
 			hand->module_base = (uint64_t)(uintptr_t)image.base;
 			hand->module_size = (uint64_t)image.size;
 
+			// Launch immediately whether or not the game is running yet. The
+			// runtime calls ytxw_runtime_attach_target() from reinject::attach()
+			// once the game process and its ASLR base are known.
 			uint32_t pid = 0;
 			uint64_t base = 0;
 			size_t size = 0;
 			if (!find_game(&pid, &base, &size))
-			{
-				notify(nf, "Waiting for FiveM...");
-			}
-			if (pid != 0 || wait_for_game(&pid, &base, &size, cancel))
-			{
-				hand->target_pid = pid;
-				hand->target_image_base = base;
-			}
+				notify(nf, "Waiting for game...");
+			hand->target_pid = pid;
+			hand->target_image_base = pid ? base : 0;
 			if (cancelled(cancel))
 			{
 				ytxw::crypto::SecureWipe((uint8_t*)hand, sizeof(*hand));
@@ -524,6 +576,27 @@ namespace host
 			}
 			return true;
 		}
+	}
+
+	bool IsGameProcessName(const wchar_t* exe_name)
+	{
+		return is_game_process_name(exe_name);
+	}
+
+	uint32_t SelectGameProcess(const GameCandidate* candidates, size_t count)
+	{
+		return select_game_process(candidates, count);
+	}
+
+	bool BuildDeviceProof(ytxw::net::LoaderClient* client, const std::string& product,
+	                      const ytxw::net::LoaderTokens& tokens,
+	                      ytxw::net::DeviceProofWire* proof,
+	                      ytxw::hwid::HardwareProfile* profile_out,
+	                      std::string* core_b64_out, std::string* full_b64_out,
+	                      std::string* error)
+	{
+		return build_device(client, product, tokens, proof, profile_out,
+			core_b64_out, full_b64_out, error);
 	}
 
 	bool EnsureTokens(ytxw::net::LoaderClient* client, const std::string& product,
@@ -622,7 +695,10 @@ namespace host
 			return false;
 
 		ytxw::net::SessionCreated session;
-		if (!client.CreateSession(product, release.release_id, release.runtime_sha256, proof, &session))
+		// CreateSession validates release.loader_sha256 (the stage-1 image
+		// hash), not the Stage-2 runtime hash. RedeemGrant carries the runtime
+		// hash through hand->child_sha256.
+		if (!client.CreateSession(product, release.release_id, release.loader_sha256, proof, &session))
 		{
 			wipe_profile(&profile);
 			fail(error, "session rejected");
@@ -654,13 +730,21 @@ namespace host
 		ytxw::net::DeliveryIssued issued;
 		if (!client.IssueDelivery(session.session_id, &issued)) { fail(error, "delivery issue"); return false; }
 		ytxw::net::DeliveryRedeemed redeemed;
-		if (!client.RedeemDelivery(session.session_id, issued.capability, &redeemed))
+		const bool redeemed_ok = client.RedeemDelivery(session.session_id, issued.capability, &redeemed);
+		if (!issued.capability.empty())
+			ytxw::crypto::SecureWipe(issued.capability.data(), issued.capability.size());
+		issued.capability.clear();
+		if (!redeemed_ok)
 		{
 			fail(error, "delivery redeem");
 			return false;
 		}
 		std::vector<uint8_t> envelope;
-		if (!client.DeliveryStream(redeemed.stream_token, &envelope))
+		const bool streamed = client.DeliveryStream(redeemed.stream_token, &envelope);
+		if (!redeemed.stream_token.empty())
+			ytxw::crypto::SecureWipe(redeemed.stream_token.data(), redeemed.stream_token.size());
+		redeemed.stream_token.clear();
+		if (!streamed)
 		{
 			fail(error, "delivery stream");
 			return false;
@@ -673,16 +757,29 @@ namespace host
 			fail(error, "content key");
 			return false;
 		}
+		if (!redeemed.content_key_b64.empty())
+			ytxw::crypto::SecureWipe(redeemed.content_key_b64.data(), redeemed.content_key_b64.size());
+		redeemed.content_key_b64.clear();
+
 		ytxw::net::EnvelopeOpenResult opened;
-		if (!ytxw::net::OpenEnvelope(envelope.data(), envelope.size(), session.session_id.c_str(),
-			content_key, &opened))
+		const bool opened_ok = ytxw::net::OpenEnvelope(envelope.data(), envelope.size(),
+			session.session_id.c_str(), content_key, &opened);
+		ytxw::crypto::SecureWipe(content_key, sizeof(content_key));
+		if (!opened_ok)
 		{
 			fail(error, "envelope");
 			return false;
 		}
-		ytxw::crypto::SecureWipe(content_key, sizeof(content_key));
+		if (!ytxw::net::VerifyDeliveredImageAgainstRelease(opened, release))
+		{
+			if (!opened.plaintext.empty())
+				ytxw::crypto::SecureWipe(opened.plaintext.data(), opened.plaintext.size());
+			fail(error, "release image mismatch");
+			return false;
+		}
 		if (opened.plaintext.size() < 2 || opened.plaintext[0] != 'M' || opened.plaintext[1] != 'Z')
 		{
+			ytxw::crypto::SecureWipe(opened.plaintext.data(), opened.plaintext.size());
 			fail(error, "not a PE image");
 			return false;
 		}
@@ -698,7 +795,7 @@ namespace host
 			return false;
 		}
 		char stop_export[24] = {};
-		YTXW_XOR_LABEL(stop_export, "RuntimeStop");
+		YTXW_XOR_LABEL(stop_export, "PluginShutdown");
 		auto stop_hook = (ytxw::mapper::StopHookFn)ytxw::mapper::ResolveMappedExport(&image, stop_export);
 		ytxw_wipe_stack(stop_export, sizeof(stop_export));
 		if (stop_hook) ytxw::mapper::SetStopHook(&image, stop_hook, nullptr);
@@ -720,7 +817,21 @@ namespace host
 		ytxw::crypto::SecureWipe((uint8_t*)tokens.refresh_token.data(), tokens.refresh_token.size());
 
 		YtxwSessionHandoff hand{};
-		if (!fill_handoff(session, release, grants, mode, image, cancel, nf, &hand))
+		const bool handoff_ok = fill_handoff(session, release, grants, mode, image,
+			cancel, nf, &hand);
+		if (!grants.runtime_grant.empty())
+			ytxw::crypto::SecureWipe(grants.runtime_grant.data(), grants.runtime_grant.size());
+		grants.runtime_grant.clear();
+		if (!grants.transport_capability.empty())
+			ytxw::crypto::SecureWipe(grants.transport_capability.data(), grants.transport_capability.size());
+		grants.transport_capability.clear();
+		if (!session.telemetry_token.empty())
+			ytxw::crypto::SecureWipe(session.telemetry_token.data(), session.telemetry_token.size());
+		session.telemetry_token.clear();
+		if (!session.config_token.empty())
+			ytxw::crypto::SecureWipe(session.config_token.data(), session.config_token.size());
+		session.config_token.clear();
+		if (!handoff_ok)
 		{
 			fail(error, cancelled(cancel) ? "cancelled" : "handoff");
 			ytxw::mapper::PanicUnmap(&image, 500);
@@ -728,7 +839,7 @@ namespace host
 		}
 
 		char start_export[24] = {};
-		YTXW_XOR_LABEL(start_export, "RuntimeStart");
+		YTXW_XOR_LABEL(start_export, "PluginInitialize");
 		auto start = (int(*)(const YtxwSessionHandoff*))ytxw::mapper::ResolveMappedExport(&image, start_export);
 		ytxw_wipe_stack(start_export, sizeof(start_export));
 		if (!start || !start(&hand) || !stop_hook)
@@ -748,8 +859,11 @@ namespace host
 	bool StopDelivery(Delivery* d, uint32_t wait_ms)
 	{
 		if (!d || !d->active) return true;
-		bool ok = ytxw::mapper::PanicUnmap(&d->runtime, wait_ms);
-		d->active = false;
+		// A refused unmap means a worker or watcher is still inside the image.
+		// Keep the delivery active so the next panic tries again instead of
+		// hiding a live mapping behind a false "stopped" state.
+		const bool ok = ytxw::mapper::PanicUnmap(&d->runtime, wait_ms);
+		if (ok) d->active = false;
 		return ok;
 	}
 }

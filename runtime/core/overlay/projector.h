@@ -1,8 +1,9 @@
 ﻿#pragma once
 
 #include <atomic>
-#include <thread>
 #include <mutex>
+#include <string>
+#include <thread>
 
 namespace overlay
 {
@@ -11,8 +12,73 @@ namespace overlay
 		inline std::atomic<bool> run            { false };
 		inline std::atomic<bool> alive          { false };
 		inline std::atomic<int>  cur_monitor_idx{ 0     };
+		inline std::thread       worker;
+		inline std::mutex        worker_mu;
+		inline std::string       window_class_name;
+		inline std::string       cursor_class_name;
+		inline bool              window_class_registered = false;
+		inline bool              cursor_class_registered = false;
 
 		constexpr DWORD TNP_FLAGS = 0x1 | 0x4 | 0x8;
+
+		inline LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+		inline LRESULT CALLBACK cursor_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
+		inline auto random_class_name(const char* prefix) -> std::string
+		{
+			return std::string(prefix) + globals::engine::gen_random_string(12);
+		}
+
+		inline auto ensure_classes() -> bool
+		{
+			if (!window_class_registered)
+			{
+				window_class_name = random_class_name("PX");
+				WNDCLASSEXA wc{};
+				wc.cbSize        = sizeof(wc);
+				wc.style         = CS_HREDRAW | CS_VREDRAW;
+				wc.lpfnWndProc   = wnd_proc;
+				wc.hInstance     = GetModuleHandleA(nullptr);
+				wc.hCursor       = LoadCursorA(nullptr, IDC_ARROW);
+				wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+				wc.lpszClassName = window_class_name.c_str();
+				if (!RegisterClassExA(&wc) &&
+					GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+					return false;
+				window_class_registered = true;
+			}
+			if (!cursor_class_registered)
+			{
+				cursor_class_name = random_class_name("CX");
+				WNDCLASSEXA wc{};
+				wc.cbSize        = sizeof(wc);
+				wc.lpfnWndProc   = cursor_wnd_proc;
+				wc.hInstance     = GetModuleHandleA(nullptr);
+				wc.hbrBackground = nullptr;
+				wc.lpszClassName = cursor_class_name.c_str();
+				if (!RegisterClassExA(&wc) &&
+					GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+					return false;
+				cursor_class_registered = true;
+			}
+			return true;
+		}
+
+		inline auto release_classes() -> void
+		{
+			if (cursor_class_registered)
+			{
+				UnregisterClassA(cursor_class_name.c_str(), GetModuleHandleA(nullptr));
+				cursor_class_registered = false;
+			}
+			if (window_class_registered)
+			{
+				UnregisterClassA(window_class_name.c_str(), GetModuleHandleA(nullptr));
+				window_class_registered = false;
+			}
+			window_class_name.clear();
+			cursor_class_name.clear();
+		}
 
 		inline LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		{
@@ -124,27 +190,14 @@ namespace overlay
 
 		inline auto create_cursor_window() -> HWND
 		{
-			static bool registered = false;
-			const char* cls = "FiveMProjectorCursor_v2";
-			if (!registered)
-			{
-				WNDCLASSEXA wc{};
-				wc.cbSize        = sizeof(wc);
-				wc.lpfnWndProc   = cursor_wnd_proc;
-				wc.hInstance     = GetModuleHandleA(nullptr);
-				wc.hbrBackground = nullptr;
-				wc.lpszClassName = cls;
-				RegisterClassExA(&wc);
-				registered = true;
-			}
+			if (!cursor_class_registered || cursor_class_name.empty())
+				return nullptr;
 			HWND w = CreateWindowExA(
 				WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST
 				| WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-				cls, "", WS_POPUP,
+				cursor_class_name.c_str(), "", WS_POPUP,
 				0, 0, CURSOR_W, CURSOR_H,
 				nullptr, nullptr, GetModuleHandleA(nullptr), nullptr);
-			if (!w) return nullptr;
-
 			return w;
 		}
 
@@ -175,7 +228,7 @@ namespace overlay
 		{
 			alive.store(true, std::memory_order_release);
 
-			HWND src = FindWindowA("grcWindow", nullptr);
+			HWND src = FindWindowA(GAME_WINDOW_CLASS, nullptr);
 			if (!src) src = globals::def::game_window;
 			if (!src)
 			{
@@ -184,28 +237,12 @@ namespace overlay
 				return;
 			}
 
-			static bool class_registered = false;
-			const char* class_name = "FiveMProjector_v3";
-			if (!class_registered)
-			{
-				WNDCLASSEXA wc{};
-				wc.cbSize        = sizeof(wc);
-				wc.style         = CS_HREDRAW | CS_VREDRAW;
-				wc.lpfnWndProc   = wnd_proc;
-				wc.hInstance     = GetModuleHandleA(nullptr);
-				wc.hCursor       = LoadCursorA(nullptr, IDC_ARROW);
-				wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
-				wc.lpszClassName = class_name;
-				RegisterClassExA(&wc);
-				class_registered = true;
-			}
-
 			auto mon = overlay::monitors::target_rect(initial_monitor_idx);
 			int cur_mi = initial_monitor_idx;
 
 			HWND wnd = CreateWindowExA(
 				WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-				class_name, "", WS_POPUP,
+				window_class_name.c_str(), "", WS_POPUP,
 				(int)mon.x, (int)mon.y, (int)mon.w, (int)mon.h,
 				nullptr, nullptr, GetModuleHandleA(nullptr), nullptr);
 			if (!wnd)
@@ -324,23 +361,25 @@ namespace overlay
 
 		inline auto start(int monitor_idx) -> void
 		{
-			if (run.exchange(true)) return;
+			std::lock_guard<std::mutex> lock(worker_mu);
+			if (run.load(std::memory_order_acquire)) return;
+			if (worker.joinable())
+				worker.join();
+			if (!ensure_classes())
+				return;
 			cur_monitor_idx.store(monitor_idx, std::memory_order_relaxed);
-
-			int* idx = new int(monitor_idx);
-			HANDLE h = CreateThread(nullptr, 0, [](LPVOID p) -> DWORD {
-				int m = *(int*)p;
-				delete (int*)p;
-				loop(m);
-				return 0;
-			}, idx, 0, nullptr);
-			if (h) CloseHandle(h);
+			run.store(true, std::memory_order_release);
+			worker = std::thread(loop, monitor_idx);
 		}
 
 		inline auto stop() -> void
 		{
 			run.store(false, std::memory_order_release);
-
+			std::lock_guard<std::mutex> lock(worker_mu);
+			if (worker.joinable() &&
+				worker.get_id() != std::this_thread::get_id())
+				worker.join();
+			release_classes();
 		}
 
 		inline auto sync() -> void

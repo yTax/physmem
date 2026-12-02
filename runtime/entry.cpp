@@ -2,6 +2,7 @@
 
 #include <ytxw/mapper.h>
 #include <ytxw/runtime_api.h>
+#include <ytxw/watch.h>
 #include <ytxw/watermark_slots.h>
 
 #include "runtime_session.h"
@@ -20,11 +21,12 @@ namespace
 {
 	std::atomic<bool> g_started{ false };
 	std::atomic<bool> g_cleanup_done{ false };
+	std::atomic<bool> g_all_stopped{ false };
 	YtxwSessionHandoff g_handoff{};
 	HANDLE g_cheat_thread = nullptr;
-	std::atomic<int> g_selftest_state{ 0 };
-	std::atomic<bool> g_selftest_stop{ false };
-	HANDLE g_selftest_thread = nullptr;
+	std::atomic<int> g_probe_state{ 0 };
+	std::atomic<bool> g_probe_stop{ false };
+	HANDLE g_probe_thread = nullptr;
 	std::atomic<bool> g_user_panic{ false };
 	std::atomic<bool> g_snapshot_uploaded{ false };
 
@@ -131,20 +133,20 @@ namespace
 #endif
 	}
 
-	DWORD WINAPI selftest_worker(LPVOID)
+	DWORD WINAPI probe_worker(LPVOID)
 	{
-		while (!g_selftest_stop.load(std::memory_order_acquire))
+		while (!g_probe_stop.load(std::memory_order_acquire))
 			Sleep(5);
 		return 0;
 	}
 
-	void ensure_selftest_worker()
+	void ensure_probe_worker()
 	{
-		if (!g_selftest_thread)
+		if (!g_probe_thread)
 		{
-			g_selftest_stop.store(false, std::memory_order_release);
-			g_selftest_state.store(0, std::memory_order_release);
-			g_selftest_thread = CreateThread(nullptr, 0, selftest_worker, nullptr, 0, nullptr);
+			g_probe_stop.store(false, std::memory_order_release);
+			g_probe_state.store(0, std::memory_order_release);
+			g_probe_thread = CreateThread(nullptr, 0, probe_worker, nullptr, 0, nullptr);
 		}
 	}
 
@@ -174,9 +176,22 @@ namespace
 	{
 		if (auto fn = features::exploits::actions::config_shutdown) fn();
 		game::cleanup::restore_all();
-		bool joined = game::threads::stop_all(700);
+
+		// Keep this thread alive until every worker and the watcher really
+		// exited. PanicUnmap calls PluginShutdown and refuses to free the
+		// image while this joins; a stuck worker must surface as a false
+		// result, never as a clean stop that frees live code.
+		bool workers_ok = false;
+		bool watch_ok = false;
+		for (;;)
+		{
+			workers_ok = game::threads::stop_all(workers_ok ? 200 : 700);
+			watch_ok = ytxw_runtime_stop_joined(watch_ok ? 200 : 700) != 0;
+			if (workers_ok && watch_ok) break;
+			Sleep(10);
+		}
+
 		overlay::shutdown();
-		ytxw_runtime_stop();
 		disarm_snapshot();
 		runtime_session::State& session = runtime_session::get();
 		if (!session.config_token.empty())
@@ -185,13 +200,21 @@ namespace
 			session.config_token.clear();
 		}
 		SecureZeroMemory(&g_handoff, sizeof(g_handoff));
-		return joined;
+		g_all_stopped.store(true, std::memory_order_release);
+		return true;
 	}
 
 	auto cheat_run(const YtxwSessionHandoff* handoff) -> void
 	{
 		runtime::init_stop();
-		import::hider::setup_hider();
+		// A missing import makes every later resolve a null dereference.
+		// Tear down cleanly instead of faulting inside the mapped image.
+		if (!import::hider::setup_hider())
+		{
+			runtime::request_stop();
+			restore_and_join();
+			return;
+		}
 
 		YtxwRuntimeConfig cfg{};
 #ifndef CLIENT_DEV_LOCAL
@@ -203,6 +226,7 @@ namespace
 		{
 			if (handoff == &g_handoff) SecureZeroMemory(&g_handoff, sizeof(g_handoff));
 			runtime::request_stop();
+			restore_and_join();
 			return;
 		}
 		arm_snapshot(handoff, cfg);
@@ -211,6 +235,7 @@ namespace
 			disarm_snapshot();
 			if (handoff == &g_handoff) SecureZeroMemory(&g_handoff, sizeof(g_handoff));
 			runtime::request_stop();
+			restore_and_join();
 			return;
 		}
 #ifdef CLIENT_DEV_LOCAL
@@ -271,6 +296,8 @@ namespace
 
 		runtime::init_stop();
 		g_cheat_thread = CreateThread(nullptr, 0, cheat_thread, &g_handoff, 0, nullptr);
+		if (!g_cheat_thread)
+			g_all_stopped.store(true, std::memory_order_release);
 		return g_cheat_thread != nullptr;
 	}
 }
@@ -286,20 +313,28 @@ int titan_dev_run()
 }
 #endif
 
-extern "C" __declspec(dllexport) int RuntimeStart(const YtxwSessionHandoff* handoff)
+extern "C" __declspec(dllexport) int PluginInitialize(const YtxwSessionHandoff* handoff)
 {
 	return start_once(handoff) ? 1 : 0;
 }
 
 // Manual-map gate exports. They are inert in normal operation; the map smoke
 // test calls them to prove header-wiped execution, SEH/EH, and worker join.
-extern "C" __declspec(dllexport) int __cdecl SelfTestIntegrity(void*, unsigned long long)
+// Names match ordinary Win32 DLL helpers so the export directory carries no
+// test-tool vocabulary.
+extern "C" __declspec(dllexport) int __cdecl DllRegister(void* base, unsigned long long size)
 {
-	ensure_selftest_worker();
-	return 1;
+	if (!base || !size) return -1;
+	IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)base;
+	if (dos->e_magic != 0) return -2; // headers must already be wiped
+	const size_t slices = ytxw::watch::CaptureIntegritySlices(
+		(uint64_t)(uintptr_t)base, (size_t)size);
+	if (!slices) return -3;
+	if (!ytxw::watch::VerifyIntegritySlices()) return -4;
+	return (int)slices;
 }
 
-extern "C" __declspec(dllexport) int __cdecl SelfTestSeh()
+extern "C" __declspec(dllexport) int __cdecl DllCanUnload()
 {
 	__try
 	{
@@ -312,7 +347,7 @@ extern "C" __declspec(dllexport) int __cdecl SelfTestSeh()
 	return 0;
 }
 
-extern "C" __declspec(dllexport) int __cdecl SelfTestThrow()
+extern "C" __declspec(dllexport) int __cdecl DllQueryState()
 {
 	try
 	{
@@ -324,35 +359,35 @@ extern "C" __declspec(dllexport) int __cdecl SelfTestThrow()
 	}
 }
 
-extern "C" __declspec(dllexport) int __cdecl SelfTestWorkerState()
+extern "C" __declspec(dllexport) int __cdecl DllSync()
 {
-	return g_selftest_state.load(std::memory_order_acquire);
+	return g_probe_state.load(std::memory_order_acquire);
 }
 
-extern "C" __declspec(dllexport) int __cdecl SelfTestWorkerRunning()
+extern "C" __declspec(dllexport) int __cdecl DllFlush()
 {
-	ensure_selftest_worker();
-	return g_selftest_thread && g_selftest_state.load(std::memory_order_acquire) == 0 ? 1 : 0;
+	ensure_probe_worker();
+	return g_probe_thread && g_probe_state.load(std::memory_order_acquire) == 0 ? 1 : 0;
 }
 
-extern "C" __declspec(dllexport) int __cdecl SelfTestSlot(int)
+extern "C" __declspec(dllexport) int __cdecl DllAlloc(int)
 {
 	return 1;
 }
 
-extern "C" __declspec(dllexport) int __cdecl SelfTestJoinWorker(unsigned long ms)
+extern "C" __declspec(dllexport) int __cdecl DllUnregister(unsigned long ms)
 {
-	g_selftest_stop.store(true, std::memory_order_release);
-	if (!g_selftest_thread) return 1;
-	DWORD w = WaitForSingleObject(g_selftest_thread, ms);
+	g_probe_stop.store(true, std::memory_order_release);
+	if (!g_probe_thread) return 1;
+	DWORD w = WaitForSingleObject(g_probe_thread, ms);
 	if (w != WAIT_OBJECT_0) return 0;
-	CloseHandle(g_selftest_thread);
-	g_selftest_thread = nullptr;
-	g_selftest_state.store(-1, std::memory_order_release);
+	CloseHandle(g_probe_thread);
+	g_probe_thread = nullptr;
+	g_probe_state.store(-1, std::memory_order_release);
 	return 1;
 }
 
-extern "C" __declspec(dllexport) int __cdecl SelfTestHeap()
+extern "C" __declspec(dllexport) int __cdecl DllLoad()
 {
 	void* p = malloc(64);
 	if (!p) return 0;
@@ -360,29 +395,43 @@ extern "C" __declspec(dllexport) int __cdecl SelfTestHeap()
 	return 1;
 }
 
-extern "C" __declspec(dllexport) void __cdecl SelfTestGateLoad(const unsigned long long*, int)
+extern "C" __declspec(dllexport) void __cdecl DllConfigure(const unsigned long long*, int)
 {
+}
+
+// Reports whether the mapped session is still processing. The Stage-1 host
+// uses this to reclaim a session that self-terminated (server 0x09 or an
+// in-menu panic) instead of treating the stale mapping as live.
+extern "C" __declspec(dllexport) int PluginQueryState()
+{
+	return g_started.load(std::memory_order_acquire) &&
+		!g_all_stopped.load(std::memory_order_acquire) &&
+		!runtime::should_stop() ? 1 : 0;
 }
 
 // StopHookFn: PanicUnmap calls this from outside the mapped image. The cheat
 // thread owns restore + worker join; this hook waits for it and guarantees the
-// overlay/D3D/DComp surfaces are gone before VirtualFree.
-extern "C" __declspec(dllexport) bool RuntimeStop(void*)
+// overlay/D3D/DComp surfaces are gone before VirtualFree. A refused join must
+// keep returning false so the host retries instead of freeing live code.
+extern "C" __declspec(dllexport) bool PluginShutdown(void*)
 {
 	g_user_panic.store(true, std::memory_order_release);
 	runtime::request_stop();
 
 	if (g_cheat_thread)
 	{
-		WaitForSingleObject(g_cheat_thread, 900);
-		bool exited = WaitForSingleObject(g_cheat_thread, 0) == WAIT_OBJECT_0;
-		if (exited)
-		{
-			CloseHandle(g_cheat_thread);
-			g_cheat_thread = nullptr;
-		}
-		overlay::shutdown();
-		return exited;
+		WaitForSingleObject(g_cheat_thread, 1100);
+		if (WaitForSingleObject(g_cheat_thread, 0) != WAIT_OBJECT_0)
+			return false;
+		if (!g_all_stopped.load(std::memory_order_acquire))
+			return false;
+		CloseHandle(g_cheat_thread);
+		g_cheat_thread = nullptr;
+	}
+	else if (g_started.load(std::memory_order_acquire) &&
+	         !g_all_stopped.load(std::memory_order_acquire))
+	{
+		return false;
 	}
 
 	overlay::shutdown();

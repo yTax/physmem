@@ -4,8 +4,11 @@
 // migrations. No registry path is referenced anywhere in this file.
 #include "../headers/config.h"
 
+#include "imgui.h"
+
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -18,6 +21,7 @@
 
 #include "config_migrations.h"
 #include "net/mini_json.h"
+#include "runtime_session.h"
 
 namespace
 {
@@ -374,8 +378,29 @@ namespace
 
 	bool read_number(const Value& v, double* out)
 	{
-		if (v.type == ytxw::json::Type::Number) { *out = v.num; return true; }
-		return false;
+		if (v.type != ytxw::json::Type::Number || !std::isfinite(v.num)) return false;
+		*out = v.num;
+		return true;
+	}
+
+	bool read_int(const Value& v, int* out, int lo, int hi)
+	{
+		double n = 0;
+		if (!read_number(v, &n)) return false;
+		if (n <= (double)lo) { *out = lo; return true; }
+		if (n >= (double)hi) { *out = hi; return true; }
+		*out = (int)std::llround(n);
+		return true;
+	}
+
+	bool read_float(const Value& v, float* out, float lo, float hi)
+	{
+		double n = 0;
+		if (!read_number(v, &n)) return false;
+		if (n <= (double)lo) { *out = lo; return true; }
+		if (n >= (double)hi) { *out = hi; return true; }
+		*out = (float)n;
+		return std::isfinite(*out);
 	}
 }
 
@@ -561,10 +586,28 @@ bool c_config::deserialize_cloud(const std::string& json, bool keep_current_bind
 	}
 	const Value* schema = root.get("schema");
 	const Value* settings = root.get("settings");
-	if (!schema || !schema->is_number() || (int)schema->num != 2 || !settings || !settings->is_object())
+	double schema_version = 0;
+	if (!schema || !read_number(*schema, &schema_version) ||
+		schema_version != 2.0 || !settings || !settings->is_object())
 	{
 		if (error) *error = "unsupported schema";
 		return false;
+	}
+
+	if (const Value* mr = root.get("min_runtime"); mr && mr->is_number())
+	{
+		double required = 0;
+		if (!read_number(*mr, &required) || required < 0)
+		{
+			if (error) *error = "invalid min_runtime";
+			return false;
+		}
+		const uint64_t version = runtime_session::get().version_code;
+		if (version > 0 && required > (double)version)
+		{
+			if (error) *error = "config requires newer client update";
+			return false;
+		}
 	}
 
 	unknown_settings.clear();
@@ -614,24 +657,35 @@ bool c_config::deserialize_cloud(const std::string& json, bool keep_current_bind
 			if constexpr (std::is_same_v<T, checkbox_t>)
 			{
 				if (value.type == ytxw::json::Type::Bool) w.callback = value.b;
-				else if (value.type == ytxw::json::Type::Number) w.callback = value.num != 0.0;
+				else if (value.type == ytxw::json::Type::Number)
+					w.callback = std::isfinite(value.num) && value.num != 0.0;
 			}
 			else if constexpr (std::is_same_v<T, slider_int_t>)
 			{
 				double v = 0;
-				if (read_number(value, &v))
+				if (read_number(value, &v) && std::isfinite(v * scale))
 				{
-					w.callback = (int)std::llround(v * scale);
+					double scaled = v * scale;
+					if (scaled <= (double)w.min) w.callback = w.min;
+					else if (scaled >= (double)w.max) w.callback = w.max;
+					else w.callback = (int)std::llround(scaled);
 					clamp_int(w.min, w.max, &w.callback);
 				}
 			}
 			else if constexpr (std::is_same_v<T, slider_float_t>)
 			{
 				double v = 0;
-				if (read_number(value, &v))
+				if (read_number(value, &v) && std::isfinite(v * scale))
 				{
-					w.callback = (float)(v * scale);
-					clamp_float(w.min, w.max, &w.callback);
+					double scaled = v * scale;
+					float f = (scaled <= (double)w.min) ? w.min
+					        : (scaled >= (double)w.max) ? w.max
+					        : (float)scaled;
+					if (std::isfinite(f))
+					{
+						w.callback = f;
+						clamp_float(w.min, w.max, &w.callback);
+					}
 				}
 			}
 			else if constexpr (std::is_same_v<T, range_int_t>)
@@ -646,8 +700,9 @@ bool c_config::deserialize_cloud(const std::string& json, bool keep_current_bind
 				double v = 0;
 				if (read_number(value, &v))
 				{
-					w.callback = (int)v;
-					if (w.callback < 0) w.callback = 0;
+					if (v <= 0) w.callback = 0;
+					else if (v >= (double)INT_MAX) w.callback = INT_MAX;
+					else w.callback = (int)v;
 					if (!w.items.empty() && w.callback >= (int)w.items.size())
 						w.callback = (int)w.items.size() - 1;
 				}
@@ -674,14 +729,14 @@ bool c_config::deserialize_cloud(const std::string& json, bool keep_current_bind
 			else if constexpr (std::is_same_v<T, color_edit_t>)
 			{
 				if (value.type != ytxw::json::Type::Array || value.arr.size() != 4) return;
+				float parsed[4] = {};
 				for (int i = 0; i < 4; ++i)
 				{
-					if (value.arr[(size_t)i].type != ytxw::json::Type::Number) return;
-					float c = (float)value.arr[(size_t)i].num;
-					if (c < 0.f) c = 0.f;
-					if (c > 1.f) c = 1.f;
-					w.color[(size_t)i] = c;
+					if (!read_float(value.arr[(size_t)i], &parsed[i], 0.f, 1.f))
+						return;
 				}
+				for (int i = 0; i < 4; ++i)
+					w.color[(size_t)i] = parsed[i];
 			}
 		}, opt_it->second);
 	}
@@ -713,18 +768,24 @@ bool c_config::deserialize_cloud(const std::string& json, bool keep_current_bind
 		double v = 0;
 		if (!read_number(value, &v)) continue;
 		v *= scale;
+		if (!std::isfinite(v)) continue;
 		std::visit([&](auto& w)
 		{
 			using T = std::decay_t<decltype(w)>;
 			if constexpr (std::is_same_v<T, range_int_t>)
 			{
-				int iv = (int)std::llround(v);
+				int iv = (v <= (double)w.min) ? w.min
+				       : (v >= (double)w.max) ? w.max
+				       : (int)std::llround(v);
 				clamp_int(w.min, w.max, &iv);
 				(is_max ? w.callback_two : w.callback) = iv;
 			}
 			else if constexpr (std::is_same_v<T, range_float_t>)
 			{
-				float fv = (float)v;
+				float fv = (v <= (double)w.min) ? w.min
+				         : (v >= (double)w.max) ? w.max
+				         : (float)v;
+				if (!std::isfinite(fv)) return;
 				clamp_float(w.min, w.max, &fv);
 				(is_max ? w.callback_two : w.callback) = fv;
 			}
@@ -745,9 +806,14 @@ bool c_config::deserialize_cloud(const std::string& json, bool keep_current_bind
 				{
 					if (const Value* key = bind.get("key"); key && key->type == ytxw::json::Type::Number)
 					{
-						int k = (int)key->num;
-						clamp_int(0, 1024, &k);
-						cb->key_data.key = k;
+						int k = 0;
+						if (read_int(*key, &k, 0, 0xFFFF))
+						{
+							const bool vk = k >= 0 && k <= 0xFF;
+							const bool named = k >= ImGuiKey_NamedKey_BEGIN &&
+								k < ImGuiKey_NamedKey_END;
+							if (vk || named) cb->key_data.key = k;
+						}
 					}
 					if (const std::string* mode = bind.get_string("mode"))
 						cb->key_data.mode = (*mode == "hold") ? 1 : 0;
@@ -756,28 +822,42 @@ bool c_config::deserialize_cloud(const std::string& json, bool keep_current_bind
 		}
 	}
 
-	auto apply_people = [](const Value* arr, auto& set, std::atomic<bool>& any)
+	// Parse every list into temporaries first. A malformed document must fail
+	// before the live friends/enemies/location lists are cleared.
+	auto parse_people = [](const Value* arr, auto* out) -> bool
 	{
-		set.clear();
-		if (arr && arr->is_array())
+		if (!arr) return true;
+		if (!arr->is_array()) return false;
+		for (const auto& e : arr->arr)
 		{
-			for (const auto& e : arr->arr)
-			{
-				if (!e.is_object()) continue;
-				const std::string* name = e.get_string("name");
-				const Value* id = e.get("net_id");
-				if (!name || !id || id->type != ytxw::json::Type::Number) continue;
-				set.insert({ *name, (int)id->num });
-			}
+			if (!e.is_object()) continue;
+			const std::string* name = e.get_string("name");
+			const Value* id = e.get("net_id");
+			if (!name || !id) continue;
+			int netid = 0;
+			if (!read_int(*id, &netid, INT_MIN, INT_MAX)) continue;
+			out->insert({ *name, netid });
 		}
-		any.store(!set.empty(), std::memory_order_relaxed);
+		return true;
 	};
-	apply_people(root.get("friends"), friends_data::entries, friends_data::any_friend);
-	apply_people(root.get("enemies"), enemies_data::entries, enemies_data::any_enemy);
 
-	sections::locations::def::saved.clear();
-	if (const Value* locs = root.get("locations"); locs && locs->is_array())
+	std::unordered_set<friends_data::entry_t, friends_data::hasher_t> next_friends;
+	std::unordered_set<enemies_data::entry_t, enemies_data::hasher_t> next_enemies;
+	if (!parse_people(root.get("friends"), &next_friends) ||
+		!parse_people(root.get("enemies"), &next_enemies))
 	{
+		if (error) *error = "invalid people list";
+		return false;
+	}
+
+	std::vector<sections::locations::saved_t> next_locations;
+	if (const Value* locs = root.get("locations"))
+	{
+		if (!locs->is_array())
+		{
+			if (error) *error = "invalid locations list";
+			return false;
+		}
 		for (const auto& e : locs->arr)
 		{
 			if (!e.is_object()) continue;
@@ -786,12 +866,30 @@ bool c_config::deserialize_cloud(const std::string& json, bool keep_current_bind
 			const Value* y = e.get("y");
 			const Value* z = e.get("z");
 			if (!name || !x || !y || !z) continue;
-			if (x->type != ytxw::json::Type::Number || y->type != ytxw::json::Type::Number || z->type != ytxw::json::Type::Number) continue;
+
+			double dx = 0, dy = 0, dz = 0;
+			if (!read_number(*x, &dx) || !read_number(*y, &dy) || !read_number(*z, &dz))
+				continue;
+			if (std::fabs(dx) > 1.0e9 || std::fabs(dy) > 1.0e9 || std::fabs(dz) > 1.0e9)
+				continue;
+
 			const Value* fav = e.get("favorite");
-			sections::locations::def::saved.push_back({ *name, (float)x->num, (float)y->num, (float)z->num,
+			next_locations.push_back({ *name, (float)dx, (float)dy, (float)dz,
 				fav && fav->type == ytxw::json::Type::Bool && fav->b });
 		}
 	}
+
+	{
+		std::lock_guard<std::mutex> lk(friends_data::mu);
+		friends_data::entries = std::move(next_friends);
+		friends_data::any_friend.store(!friends_data::entries.empty(), std::memory_order_relaxed);
+	}
+	{
+		std::lock_guard<std::mutex> lk(enemies_data::mu);
+		enemies_data::entries = std::move(next_enemies);
+		enemies_data::any_enemy.store(!enemies_data::entries.empty(), std::memory_order_relaxed);
+	}
+	sections::locations::def::saved = std::move(next_locations);
 	sections::locations::def::saved_loaded = true;
 
 	return true;

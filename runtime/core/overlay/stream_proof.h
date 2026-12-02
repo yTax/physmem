@@ -24,8 +24,10 @@ namespace stream_proof
 		HWND hwnd = globals::def::overlay_window;
 		if (!hwnd) return;
 
-		import::call::set_window_display_affinity(hwnd, want ? defs::WDA_EXCLUDE : 0);
-
-		applied.store(want);
+		// Only record the state when Win32 accepted it. A failed WDA_EXCLUDE
+		// must stay retried instead of being reported as stream-proofed.
+		if (import::call::set_window_display_affinity(hwnd,
+			want ? defs::WDA_EXCLUDE : 0))
+			applied.store(want);
 	}
 }

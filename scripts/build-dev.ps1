@@ -20,7 +20,8 @@ $configure = & cmake -S $root -B $build -G "Visual Studio 17 2022" -A x64 `
 $configure | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
 
-$buildLog = & cmake --build $build --config Release --target titan-dev-exe titan-dev-dll -- /m /v:m 2>&1
+$buildLog = & cmake --build $build --config Release --target `
+    titan-dev-exe titan-dev-dll host_flow_smoke hung_worker_dll -- /m /v:m 2>&1
 $buildLog | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "build-dev failed" }
 
@@ -34,4 +35,14 @@ foreach ($name in @("titan-dev.exe", "titan-dev.dll")) {
     $path = Join-Path $build "bin\$name"
     if (-not (Test-Path $path)) { throw "missing $name" }
 }
+
+$smoke = Join-Path $build "tools\host_flow_smoke.exe"
+$worker = Join-Path $build "tools\worker.dll"
+if (-not (Test-Path $smoke)) { throw "missing host_flow_smoke.exe" }
+if (-not (Test-Path $worker)) { throw "missing worker.dll" }
+$smokeLog = & $smoke $worker 2>&1
+$smokeLog | ForEach-Object { Write-Host $_ }
+if ($LASTEXITCODE -ne 0) { throw "host_flow_smoke failed" }
+
 Write-Host "BUILD DEV PASS -> $build\bin\titan-dev.exe, titan-dev.dll"
+Write-Host "HOST FLOW PASS -> $smoke"

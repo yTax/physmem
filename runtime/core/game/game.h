@@ -200,7 +200,9 @@ namespace game::threads
 
 	inline auto start_all() -> void
 	{
-		runtime::reset_stop();
+		// Never clear a stop requested during bootstrap: a Panic pressed while
+		// the runtime was starting must not be silently forgotten.
+		if (runtime::should_stop()) return;
 		globals::def::foreground_window.store(import::call::get_foreground_window(), std::memory_order_relaxed);
 
 		auto spawn = [](LPTHREAD_START_ROUTINE entry)
@@ -228,23 +230,7 @@ namespace game::threads
 	inline auto stop_all(DWORD budget_ms) -> bool
 	{
 		runtime::request_stop();
-
-		std::vector<HANDLE> local;
-		{
-			std::lock_guard g(handles_mtx);
-			local.swap(handles);
-		}
-		if (local.empty()) return true;
-
-		bool joined = true;
-		for (size_t i = 0; i < local.size(); i += MAXIMUM_WAIT_OBJECTS)
-		{
-			DWORD count = (DWORD)((std::min)(local.size() - i, (size_t)MAXIMUM_WAIT_OBJECTS));
-			DWORD r = WaitForMultipleObjects(count, local.data() + i, TRUE, budget_ms);
-			if (r != WAIT_OBJECT_0) joined = false;
-		}
-		for (HANDLE h : local) CloseHandle(h);
-		return joined;
+		return join_handles(handles, handles_mtx, budget_ms);
 	}
 
 #undef SAFE_TICK

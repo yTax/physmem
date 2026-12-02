@@ -1,11 +1,12 @@
 // Quiet window around the privileged plugin copy: the background scanners that
-// hold handles on new binaries, a paired keyboard/mouse hold so a stray click
-// cannot interrupt a write into Program Files, and a display blank for the copy.
+// hold handles on new binaries are paused, a paired keyboard/mouse hold stops a
+// stray click from interrupting the write, and a topmost black curtain covers
+// the desktop while the copy runs. The curtain is a normal window; it never
+// disconnects the monitor or changes display power state.
 //
-// Deliberately narrow and fully reversible. No service start type is touched and
-// no security product is disabled, so the scanners return on their own schedule
-// and a reboot is never required. A scoped watchdog child restores the panel on
-// an unexpected exit or timeout and exits quietly as soon as Restore() runs.
+// Deliberately narrow and fully reversible. No service start type is touched
+// and no security product is disabled, so the scanners return on their own
+// schedule and a reboot is never required.
 #include "shield.h"
 
 #include <windows.h>
@@ -18,8 +19,6 @@ namespace shield
 {
 	namespace
 	{
-		constexpr wchar_t kGuardArg[] = L"--display-guard";
-
 		// Services that scan or index freshly written files. Stopping is enough;
 		// the start type is never modified, so they return on reboot and on
 		// their own triggers.
@@ -31,13 +30,6 @@ namespace shield
 			L"DiagTrack",
 			L"WSearch",
 		};
-
-		std::wstring guard_done_event_name(DWORD pid)
-		{
-			wchar_t buf[64] = {};
-			swprintf_s(buf, L"Local\\UtilitySetupDone_%lu", (unsigned long)pid);
-			return buf;
-		}
 
 		bool process_running(const wchar_t* wanted)
 		{
@@ -59,26 +51,6 @@ namespace shield
 			}
 			CloseHandle(snap);
 			return found;
-		}
-
-		bool query_monitor_on()
-		{
-			HANDLE device = CreateFileW(L"\\\\.\\LCD", GENERIC_READ,
-				FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-			if (device == INVALID_HANDLE_VALUE) return true;
-			BOOL on = TRUE;
-			const bool ok = GetDevicePowerState(device, &on) != FALSE;
-			CloseHandle(device);
-			return ok ? on != FALSE : true;
-		}
-
-		// SC_MONITORPOWER: 2 = off, -1 = on. Broadcast, because a single window
-		// can be owned by a fullscreen app that ignores it.
-		void monitor_power(LPARAM state)
-		{
-			DWORD_PTR result = 0;
-			SendMessageTimeoutW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER,
-				state, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &result);
 		}
 
 		struct GuardContext
@@ -105,26 +77,44 @@ namespace shield
 			return 0;
 		}
 
-		bool spawn_guard_child()
+		LRESULT CALLBACK curtain_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		{
-			wchar_t self[MAX_PATH] = {};
-			if (GetModuleFileNameW(nullptr, self, MAX_PATH) == 0) return false;
+			if (msg == WM_ERASEBKGND) return 1;
+			return DefWindowProcW(hwnd, msg, wp, lp);
+		}
 
-			wchar_t command[MAX_PATH + 64] = {};
-			swprintf_s(command, L"\"%s\" %s %lu", self, kGuardArg,
-				(unsigned long)GetCurrentProcessId());
+		HWND create_curtain()
+		{
+			static bool registered = false;
+			const wchar_t* cls = L"UtilitySetupCurtain";
+			if (!registered)
+			{
+				WNDCLASSEXW wc = {};
+				wc.cbSize = sizeof(wc);
+				wc.lpfnWndProc = curtain_proc;
+				wc.hInstance = GetModuleHandleW(nullptr);
+				wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+				wc.lpszClassName = cls;
+				if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+					return nullptr;
+				registered = true;
+			}
 
-			STARTUPINFOW startup = {};
-			startup.cb = sizeof(startup);
-			startup.dwFlags = STARTF_USESHOWWINDOW;
-			startup.wShowWindow = SW_HIDE;
-			PROCESS_INFORMATION process = {};
-			if (!CreateProcessW(nullptr, command, nullptr, nullptr, FALSE,
-				CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process))
-				return false;
-			CloseHandle(process.hThread);
-			CloseHandle(process.hProcess);
-			return true;
+			const int x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+			const int y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+			const int w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+			const int h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+			HWND window = CreateWindowExW(
+				WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+				cls, L"", WS_POPUP | WS_VISIBLE,
+				x, y, w > 0 ? w : 1, h > 0 ? h : 1,
+				nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+			if (!window) return nullptr;
+			ShowWindow(window, SW_SHOWNOACTIVATE);
+			UpdateWindow(window);
+			SetWindowPos(window, HWND_TOPMOST, x, y, w, h,
+				SWP_NOACTIVATE | SWP_SHOWWINDOW);
+			return window;
 		}
 	}
 
@@ -177,17 +167,6 @@ namespace shield
 	{
 		if (active_) return true;
 
-		// Create the scoped done event before spawning the child so the child
-		// can open it immediately and exit cleanly when Restore() signals it.
-		const std::wstring done_name = guard_done_event_name(GetCurrentProcessId());
-		HANDLE done_ev = CreateEventW(nullptr, TRUE, FALSE, done_name.c_str());
-		if (done_ev)
-		{
-			ResetEvent(done_ev);
-			spawn_guard_child();
-			guard_done_ = (void*)done_ev;
-		}
-
 		GuardContext* ctx = new GuardContext();
 		ctx->armed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 		ctx->release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -196,12 +175,6 @@ namespace shield
 			if (ctx->armed) CloseHandle(ctx->armed);
 			if (ctx->release) CloseHandle(ctx->release);
 			delete ctx;
-			if (guard_done_)
-			{
-				SetEvent((HANDLE)guard_done_);
-				CloseHandle((HANDLE)guard_done_);
-				guard_done_ = nullptr;
-			}
 			if (error) *error = L"Could not prepare the input lock.";
 			return false;
 		}
@@ -212,12 +185,6 @@ namespace shield
 			CloseHandle(ctx->armed);
 			CloseHandle(ctx->release);
 			delete ctx;
-			if (guard_done_)
-			{
-				SetEvent((HANDLE)guard_done_);
-				CloseHandle((HANDLE)guard_done_);
-				guard_done_ = nullptr;
-			}
 			if (error) *error = L"Could not start the input lock.";
 			return false;
 		}
@@ -237,38 +204,23 @@ namespace shield
 				CloseHandle(ctx->release);
 				delete ctx;
 			}
-			if (guard_done_)
-			{
-				SetEvent((HANDLE)guard_done_);
-				CloseHandle((HANDLE)guard_done_);
-				guard_done_ = nullptr;
-			}
 			if (error) *error = L"The input lock did not engage. Close other installers and try again.";
 			return false;
 		}
 
 		input_thread_ = (void*)thread;
 		events_ = (void*)ctx;
+		curtain_ = (void*)create_curtain();
 		active_ = true;
-
-		// Only blank when the panel is currently lit and input lock succeeded.
-		display_was_on_ = query_monitor_on();
-		if (display_was_on_ && InterlockedCompareExchange(&ctx->blocked, 0, 0) != 0)
-		{
-			monitor_power(2);
-			display_off_ = true;
-		}
 		return true;
 	}
 
 	void Session::Restore()
 	{
-		// Wake the display first so the screen is lit the moment input returns.
-		if (display_off_)
+		if (curtain_)
 		{
-			if (display_was_on_)
-				monitor_power((LPARAM)-1);
-			display_off_ = false;
+			DestroyWindow((HWND)curtain_);
+			curtain_ = nullptr;
 		}
 
 		GuardContext* ctx = (GuardContext*)events_;
@@ -289,51 +241,5 @@ namespace shield
 		input_thread_ = nullptr;
 		events_ = nullptr;
 		active_ = false;
-
-		// Tell the watchdog child that normal restore finished so it exits
-		// right away instead of outliving the copy phase.
-		if (guard_done_)
-		{
-			SetEvent((HANDLE)guard_done_);
-			CloseHandle((HANDLE)guard_done_);
-			guard_done_ = nullptr;
-		}
-	}
-
-	int RunDisplayGuard(unsigned long parent_pid)
-	{
-		const std::wstring done_name = guard_done_event_name((DWORD)parent_pid);
-		HANDLE done_ev = OpenEventW(SYNCHRONIZE, FALSE, done_name.c_str());
-		HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)parent_pid);
-
-		HANDLE handles[2] = {};
-		DWORD count = 0;
-		DWORD done_index = 0xFFFFFFFFu;
-		if (done_ev)
-		{
-			done_index = count;
-			handles[count++] = done_ev;
-		}
-		if (parent)
-		{
-			handles[count++] = parent;
-		}
-
-		bool clean_done = false;
-		if (count > 0)
-		{
-			// 30-second ceiling: if the copy phase hangs without exiting or
-			// signalling done, wake the display anyway.
-			const DWORD wait = WaitForMultipleObjects(count, handles, FALSE, 30000);
-			if (done_index != 0xFFFFFFFFu && wait == WAIT_OBJECT_0 + done_index)
-				clean_done = true;
-		}
-
-		if (!clean_done)
-			monitor_power((LPARAM)-1);
-
-		if (done_ev) CloseHandle(done_ev);
-		if (parent) CloseHandle(parent);
-		return 0;
 	}
 }

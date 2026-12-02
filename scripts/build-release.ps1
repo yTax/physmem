@@ -1,5 +1,7 @@
 param(
     [switch]$SkipSeed,
+    [switch]$AllowTestKeys,
+    [string]$ProvisionedKeysHeader = "",
     [string]$ClangBin = "C:\llvm-clang-20\clang+llvm-20.1.8-x86_64-pc-windows-msvc\bin",
     [string]$AmiceDll = ""
 )
@@ -11,6 +13,36 @@ Set-Location $root
 $ytxw = (Resolve-Path "$root\..\ytxWatch").Path
 $workspace = (Resolve-Path "$root\..").Path
 
+# Owner keys are injected at compile time. Production builds fail closed unless
+# a real non-zero header is present; -AllowTestKeys opts into ephemeral staging
+# material for CI and smoke builds only.
+$generated = Join-Path $root "build-release\generated"
+New-Item -ItemType Directory -Force -Path $generated | Out-Null
+if ($ProvisionedKeysHeader) {
+    $keysHeader = (Resolve-Path $ProvisionedKeysHeader).Path
+}
+elseif ($AllowTestKeys) {
+    $keysHeader = Join-Path $generated "provisioned_keys.h"
+    & (Join-Path $PSScriptRoot "gen-staging-keys.ps1") -OutPath $keysHeader -Force
+    if ($LASTEXITCODE -ne 0) { throw "staging key generation failed" }
+}
+else {
+    $keysHeader = Join-Path $root "host\provisioned_keys.h"
+    if (-not (Test-Path $keysHeader)) {
+        throw "production build requires host\provisioned_keys.h (or -ProvisionedKeysHeader / -AllowTestKeys)"
+    }
+}
+
+$keyText = Get-Content $keysHeader -Raw
+if (($keyText -match "TITAN_PROVISIONED_KEYS_TEST") -and -not $AllowTestKeys) {
+    throw "test provisioning keys are not allowed in a production release"
+}
+$nonZero = [regex]::Matches($keyText, "0x[0-9A-Fa-f]{1,2}|\b\d{1,3}\b") |
+    Where-Object { $_.Value -notmatch "^0x0{1,2}$" -and $_.Value -ne "0" }
+if (-not $nonZero) { throw "provisioned_keys.h contains no non-zero key material" }
+$keysDir = Split-Path -Parent $keysHeader
+Write-Host "PROVISIONED KEYS -> $keysHeader"
+
 # 1. Clang 20 + Amice gate objects. A fresh seed rotates every XOR label, the
 #    watermark slot ids stay stable, and C aliases change per release.
 $gateArgs = @{ Config = "Release"; ClangBin = $ClangBin }
@@ -21,8 +53,15 @@ $gateLog | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "build-gate failed" }
 
 $build = Join-Path $root "build-release"
+$bin = Join-Path $build "bin"
+# Remove stale artifact names from earlier layouts so the clean-binary scan
+# only sees this build's shipping set.
+if (Test-Path $bin) {
+    Get-ChildItem $bin -File | Remove-Item -Force
+}
 $configure = & cmake -S $root -B $build -G "Visual Studio 17 2022" -A x64 `
-    -DYTXW_AMICE_GATE=ON -DYTXW_BUILD_RUNTIME_DEV=OFF 2>&1
+    -DYTXW_AMICE_GATE=ON -DYTXW_BUILD_RUNTIME_DEV=OFF `
+    "-DTITAN_PROVISIONED_KEYS_DIR=$keysDir" 2>&1
 $configure | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
 
@@ -31,10 +70,9 @@ $buildLog = & cmake --build $build --config Release --target `
 $buildLog | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "build-release failed" }
 
-$bin = Join-Path $build "bin"
-$runtime = Join-Path $bin "titan-runtime.dll"
+$runtime = Join-Path $bin "runtime.dll"
 $stub = Join-Path $bin "rtss-stub.dll"
-$stage1 = Join-Path $bin "stage1-loader.dll"
+$stage1 = Join-Path $bin "provider.dll"
 $loader = Join-Path $bin "TitanLoader.exe"
 $setup = Join-Path $bin "LoaderSetup.exe"
 foreach ($p in @($runtime, $stub, $stage1, $loader, $setup)) {

@@ -195,7 +195,7 @@ namespace
 				16, 84, 440, 34, hwnd, nullptr, GetModuleHandleA(nullptr), nullptr);
 			g_open_button = CreateWindowExA(0, "BUTTON", "Open approval page",
 				WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED,
-				16, 128, 180, 30, hwnd, (HMENU)kOpenButtonId,
+				16, 128, 180, 30, hwnd, (HMENU)(INT_PTR)kOpenButtonId,
 				GetModuleHandleA(nullptr), nullptr);
 			g_code_font = CreateFontA(-22, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
 				DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,

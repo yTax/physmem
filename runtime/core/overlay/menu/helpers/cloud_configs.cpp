@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -12,6 +13,7 @@
 
 #include "net/mini_json.h"
 #include "ytxw/net.h"
+#include "ytxw/seed_xor.h"
 
 namespace cloud_configs
 {
@@ -20,6 +22,28 @@ namespace cloud_configs
 		using ytxw::json::Value;
 
 		constexpr size_t kMaxDevFile = 2 * 1024 * 1024;
+
+		bool valid_path_id(const std::string& value)
+		{
+			if (value.empty() || value.size() > 64) return false;
+			for (unsigned char c : value)
+			{
+				const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+					(c >= '0' && c <= '9') || c == '_' || c == '-';
+				if (!ok) return false;
+			}
+			return true;
+		}
+
+		std::string configs_base()
+		{
+			return YTXW_XOR_STRING("/api/v1/loader/configs");
+		}
+
+		std::string configs_item(const std::string& id)
+		{
+			return configs_base() + "/" + id;
+		}
 
 		std::string value_text(const Value& v)
 		{
@@ -31,10 +55,13 @@ namespace cloud_configs
 			case ytxw::json::Type::Number:
 			{
 				char buf[40];
-				if (v.num == (double)(long long)v.num)
+				if (std::isfinite(v.num) &&
+					v.num >= -9007199254740992.0 && v.num <= 9007199254740992.0 &&
+					v.num == (double)(long long)v.num)
 					snprintf(buf, sizeof(buf), "%lld", (long long)v.num);
 				else
-					snprintf(buf, sizeof(buf), "%.9g", v.num);
+					snprintf(buf, sizeof(buf), "%.9g",
+						std::isfinite(v.num) ? v.num : 0.0);
 				out = buf;
 				break;
 			}
@@ -91,10 +118,16 @@ namespace cloud_configs
 			{
 				e->body = value_text(*body_obj);
 			}
-			if (const Value* r = v.get("head_revision"); r && r->is_number())
-				e->revision = (int)r->num;
-			if (const Value* pr = v.get("pinned_revision"); pr && pr->is_number())
-				e->pinned_revision = (int)pr->num;
+			auto read_revision = [](const Value* value) -> int
+			{
+				if (!value || !value->is_number() || !std::isfinite(value->num))
+					return 0;
+				if (value->num <= 0) return 0;
+				if (value->num >= 2147483647.0) return 2147483647;
+				return (int)value->num;
+			};
+			e->revision = read_revision(v.get("head_revision"));
+			e->pinned_revision = read_revision(v.get("pinned_revision"));
 			if (const Value* ua = v.get("update_available"); ua && ua->is_bool())
 				e->update_available = ua->b;
 			if (const Value* a = v.get("autoload"); a && a->is_bool())
@@ -208,8 +241,9 @@ namespace cloud_configs
 				return false;
 			}
 			std::vector<std::pair<std::string, std::string>> headers;
-			headers.emplace_back("Content-Type", "application/json");
-			headers.emplace_back("X-Config-Token", s.config_token);
+			headers.emplace_back(YTXW_XOR_STRING("Content-Type"),
+				YTXW_XOR_STRING("application/json"));
+			headers.emplace_back(YTXW_XOR_STRING("X-Config-Token"), s.config_token);
 			const std::vector<uint8_t>* req = nullptr;
 			std::vector<uint8_t> bytes;
 			if (has_body)
@@ -262,7 +296,8 @@ namespace cloud_configs
 		if (s.dev) return dev_parse(out);
 
 		ytxw::net::HttpResponse resp;
-		if (!http_request("GET", "/api/v1/loader/configs?view=mine", std::string(), false, &resp, error))
+		if (!http_request("GET", YTXW_XOR_STRING("/api/v1/loader/configs?view=mine"),
+			std::string(), false, &resp, error))
 			return false;
 		Value root;
 		if (!ytxw::json::Parse((const char*)resp.body.data(), resp.body.size(), &root) || !root.is_object())
@@ -308,8 +343,13 @@ namespace cloud_configs
 			return false;
 		}
 
+		if (!valid_path_id(id_or_share))
+		{
+			if (error) *error = "invalid config id";
+			return false;
+		}
 		ytxw::net::HttpResponse resp;
-		if (!http_request("GET", "/api/v1/loader/configs/" + id_or_share, std::string(), false, &resp, error))
+		if (!http_request("GET", configs_item(id_or_share), std::string(), false, &resp, error))
 			return false;
 		return parse_single(resp, "config", out, error);
 	}
@@ -384,9 +424,14 @@ namespace cloud_configs
 				",\"config\":" + body + "}";
 		}
 
+		if (!entry.id.empty() && !valid_path_id(entry.id))
+		{
+			if (error) *error = "invalid config id";
+			return false;
+		}
 		ytxw::net::HttpResponse resp;
-		const std::string path = entry.id.empty() ? "/api/v1/loader/configs"
-		                                          : "/api/v1/loader/configs/" + entry.id;
+		const std::string path = entry.id.empty() ? configs_base()
+		                                          : configs_item(entry.id);
 		if (!http_request(entry.id.empty() ? "POST" : "PUT", path, payload, true, &resp, error))
 			return false;
 		return parse_single(resp, "config", out, error);
@@ -403,8 +448,13 @@ namespace cloud_configs
 				[&](const Entry& e) { return e.id == id; }), entries.end());
 			return dev_save_all(entries);
 		}
+		if (!valid_path_id(id))
+		{
+			if (error) *error = "invalid config id";
+			return false;
+		}
 		ytxw::net::HttpResponse resp;
-		return http_request("DELETE", "/api/v1/loader/configs/" + id, std::string(), false, &resp, error);
+		return http_request("DELETE", configs_item(id), std::string(), false, &resp, error);
 	}
 
 	bool update_meta(const std::string& id, const std::string& title, bool autoload, bool favorite, std::string* error)
@@ -427,13 +477,19 @@ namespace cloud_configs
 			}
 			return dev_save_all(entries);
 		}
+		if (!valid_path_id(id))
+		{
+			if (error) *error = "invalid config id";
+			return false;
+		}
 		std::string title_json;
 		ytxw::json::AppendString(title, &title_json);
 		const std::string payload = "{\"title\":" + title_json +
 			",\"autoload\":" + (autoload ? "true" : "false") +
 			",\"favorite\":" + (favorite ? "true" : "false") + "}";
 		ytxw::net::HttpResponse resp;
-		return http_request("PATCH", "/api/v1/loader/configs/" + id + "/meta", payload, true, &resp, error);
+		return http_request("PATCH", configs_item(id) + YTXW_XOR_STRING("/meta"),
+			payload, true, &resp, error);
 	}
 
 	bool import_share(const std::string& code, bool keep_own_binds, std::string* error)
@@ -444,10 +500,16 @@ namespace cloud_configs
 			if (error) *error = "import needs a session";
 			return false;
 		}
+		if (!valid_path_id(code))
+		{
+			if (error) *error = "invalid share code";
+			return false;
+		}
 		const std::string payload = std::string("{\"keep_own_binds\":") +
 			(keep_own_binds ? "true" : "false") + "}";
 		ytxw::net::HttpResponse resp;
-		return http_request("POST", "/api/v1/loader/configs/" + code + "/import", payload, true, &resp, error);
+		return http_request("POST", configs_item(code) + YTXW_XOR_STRING("/import"),
+			payload, true, &resp, error);
 	}
 
 	bool import_library(const std::string& id_or_share, bool keep_own_binds, std::string* error)
@@ -457,9 +519,9 @@ namespace cloud_configs
 
 	bool sync_library(const std::string& lib_id, Entry* out, std::string* error)
 	{
-		if (lib_id.empty())
+		if (!valid_path_id(lib_id))
 		{
-			if (error) *error = "missing library id";
+			if (error) *error = "invalid library id";
 			return false;
 		}
 		runtime_session::State& s = runtime_session::get();
@@ -469,8 +531,8 @@ namespace cloud_configs
 			return false;
 		}
 		ytxw::net::HttpResponse resp;
-		if (!http_request("POST", "/api/v1/loader/configs/library/" + lib_id + "/sync",
-		                  std::string(), false, &resp, error))
+		if (!http_request("POST", configs_base() + YTXW_XOR_STRING("/library/") +
+			lib_id + YTXW_XOR_STRING("/sync"), std::string(), false, &resp, error))
 			return false;
 		Entry parsed;
 		if (!parse_single(resp, "library", &parsed, error)) return false;
@@ -486,7 +548,8 @@ namespace cloud_configs
 		runtime_session::State& s = runtime_session::get();
 		if (s.dev) return true;
 		ytxw::net::HttpResponse resp;
-		if (!http_request("GET", "/api/v1/loader/configs?view=library", std::string(), false, &resp, error))
+		if (!http_request("GET", YTXW_XOR_STRING("/api/v1/loader/configs?view=library"),
+			std::string(), false, &resp, error))
 			return false;
 		Value root;
 		if (!ytxw::json::Parse((const char*)resp.body.data(), resp.body.size(), &root) || !root.is_object())

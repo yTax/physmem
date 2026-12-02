@@ -11,6 +11,7 @@
 #include <shlobj.h>
 
 #include <atomic>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@
 #include "common/registry_string.h"
 #include "loader_flow.h"
 #include "product_config.h"
+#include "rtss_stub_digest.h"
 #include "shield.h"
 
 namespace
@@ -114,17 +116,6 @@ namespace
 			return utf8_to_wide(install_path);
 		}
 		return L"C:\\Program Files (x86)\\RivaTuner Statistics Server";
-	}
-
-	std::wstring exe_directory()
-	{
-		wchar_t path[MAX_PATH] = {};
-		DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
-		if (len == 0) return std::wstring();
-		wchar_t* slash = wcsrchr(path, L'\\');
-		if (!slash) return std::wstring();
-		*slash = 0;
-		return path;
 	}
 
 	void set_status(const std::wstring& text)
@@ -251,6 +242,102 @@ namespace
 		return path;
 	}
 
+	// A Standard user who typed a separate Admin account into UAC runs setup
+	// under a different profile than the desktop shell. DPAPI and
+	// %LOCALAPPDATA% must still land in the interactive gamer's profile,
+	// because that is where RTSS.exe reads them. Compare the token SIDs and,
+	// only when they differ, seal under an impersonation of the shell user.
+	struct ShellUserScope
+	{
+		HANDLE shell_process = nullptr;
+		HANDLE shell_token = nullptr;
+		HANDLE primary = nullptr;
+		bool impersonating = false;
+		bool had_local = false;
+		std::wstring saved_local;
+
+		~ShellUserScope() { End(); }
+
+		static bool token_user_sid(HANDLE token, std::vector<uint8_t>* out)
+		{
+			DWORD needed = 0;
+			GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+			if (needed == 0) return false;
+			out->resize(needed);
+			return GetTokenInformation(token, TokenUser, out->data(), needed, &needed) != 0;
+		}
+
+		bool Begin()
+		{
+			HWND shell = GetShellWindow();
+			if (!shell) return true; // no comparison possible; current profile is the only option
+			DWORD pid = 0;
+			GetWindowThreadProcessId(shell, &pid);
+			if (!pid) return true;
+			shell_process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+			if (!shell_process) return true;
+			if (!OpenProcessToken(shell_process, TOKEN_QUERY | TOKEN_DUPLICATE, &shell_token))
+			{
+				CloseHandle(shell_process);
+				shell_process = nullptr;
+				return true;
+			}
+
+			HANDLE self = nullptr;
+			if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &self))
+				return true;
+			std::vector<uint8_t> self_sid, shell_sid;
+			const bool got_self = token_user_sid(self, &self_sid);
+			const bool got_shell = token_user_sid(shell_token, &shell_sid);
+			CloseHandle(self);
+			if (!got_self || !got_shell) return true;
+
+			const TOKEN_USER* a = reinterpret_cast<const TOKEN_USER*>(self_sid.data());
+			const TOKEN_USER* b = reinterpret_cast<const TOKEN_USER*>(shell_sid.data());
+			if (EqualSid(a->User.Sid, b->User.Sid)) return true;
+
+			if (!DuplicateTokenEx(shell_token,
+				TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE |
+				TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
+				nullptr, SecurityImpersonation, TokenPrimary, &primary))
+				return false;
+			if (!ImpersonateLoggedOnUser(primary))
+				return false;
+			impersonating = true;
+
+			PWSTR local = nullptr;
+			if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, primary, &local)))
+				return false;
+			wchar_t current[MAX_PATH] = {};
+			const DWORD current_len = GetEnvironmentVariableW(L"LOCALAPPDATA", current, MAX_PATH);
+			if (current_len > 0)
+			{
+				saved_local.assign(current, current_len);
+				had_local = true;
+			}
+			const BOOL set = SetEnvironmentVariableW(L"LOCALAPPDATA", local);
+			CoTaskMemFree(local);
+			return set != FALSE;
+		}
+
+		void End()
+		{
+			if (had_local)
+				SetEnvironmentVariableW(L"LOCALAPPDATA", saved_local.c_str());
+			else if (impersonating)
+				SetEnvironmentVariableW(L"LOCALAPPDATA", nullptr);
+			had_local = false;
+			if (impersonating)
+			{
+				RevertToSelf();
+				impersonating = false;
+			}
+			if (primary) { CloseHandle(primary); primary = nullptr; }
+			if (shell_token) { CloseHandle(shell_token); shell_token = nullptr; }
+			if (shell_process) { CloseHandle(shell_process); shell_process = nullptr; }
+		}
+	};
+
 	bool seal_bootstrap(const std::string& token)
 	{
 		std::vector<uint8_t> sealed;
@@ -305,23 +392,83 @@ namespace
 
 	bool install_payload(const std::wstring& rtss_dir, std::wstring* detail)
 	{
-		const std::wstring source = exe_directory() + L"\\rtss-stub.dll";
-		if (GetFileAttributesW(source.c_str()) == INVALID_FILE_ATTRIBUTES)
+		HMODULE self = GetModuleHandleW(nullptr);
+		HRSRC resource = FindResourceW(self, MAKEINTRESOURCEW(101),
+			MAKEINTRESOURCEW(10) /* RT_RCDATA */);
+		if (!resource)
 		{
-			*detail = L"The plugin file is missing next to this setup program. "
-				L"Extract the whole download and run it again.";
+			*detail = L"This setup program is incomplete. Download it again.";
 			return false;
 		}
+		const DWORD size = SizeofResource(self, resource);
+		HGLOBAL loaded = LoadResource(self, resource);
+		const uint8_t* bytes = loaded
+			? reinterpret_cast<const uint8_t*>(LockResource(loaded))
+			: nullptr;
+		if (!bytes || size == 0)
+		{
+			*detail = L"This setup program is incomplete. Download it again.";
+			return false;
+		}
+
+		char digest[65] = {};
+		if (!ytxw::crypto::Sha256Hex(bytes, size, digest) ||
+			_stricmp(digest, RTSS_STUB_SHA256) != 0)
+		{
+			*detail = L"The embedded plugin failed its integrity check. "
+				L"Download the setup program again.";
+			return false;
+		}
+
 		const std::wstring plugin_dir = rtss_dir + L"\\Plugins\\Client";
 		SHCreateDirectoryExW(nullptr, plugin_dir.c_str(), nullptr);
 		const std::wstring target = plugin_dir + L"\\OverlayUtility.dll";
-		if (CopyFileW(source.c_str(), target.c_str(), FALSE)) return true;
-		if (GetLastError() == ERROR_SHARING_VIOLATION)
-			*detail = L"RivaTuner Statistics Server is holding the plugin file. "
-				L"Close it from the tray, click Complete Setup again, then start it.";
-		else
+		const std::wstring temporary = target + L".tmp-" +
+			std::to_wstring(GetCurrentProcessId());
+
+		HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr,
+			CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (file == INVALID_HANDLE_VALUE)
+		{
 			*detail = L"Could not write the plugin file. Check that the folder is writable.";
-		return false;
+			return false;
+		}
+
+		bool wrote = true;
+		DWORD offset = 0;
+		while (offset < size)
+		{
+			DWORD chunk = 0;
+			if (!WriteFile(file, bytes + offset, size - offset, &chunk, nullptr) || chunk == 0)
+			{
+				wrote = false;
+				break;
+			}
+			offset += chunk;
+		}
+		if (wrote) FlushFileBuffers(file);
+		CloseHandle(file);
+
+		if (!wrote)
+		{
+			DeleteFileW(temporary.c_str());
+			*detail = L"Could not write the plugin file. Check the free space and try again.";
+			return false;
+		}
+
+		if (!MoveFileExW(temporary.c_str(), target.c_str(),
+			MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+		{
+			const DWORD error = GetLastError();
+			DeleteFileW(temporary.c_str());
+			if (error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED)
+				*detail = L"RivaTuner Statistics Server is holding the plugin file. "
+					L"Close it from the tray, click Complete Setup again, then start it.";
+			else
+				*detail = L"Could not write the plugin file. Check that the folder is writable.";
+			return false;
+		}
+		return true;
 	}
 
 	struct InstallRequest
@@ -424,11 +571,40 @@ namespace
 		// code is spent (see start_install).
 		emit("rtss_running", shield::RtssRunning() ? "fail" : "ok");
 
+		// Approval first: a cancelled or failed sign-in must not leave a
+		// half-installed credential or plugin. On split-token UAC the shell
+		// user owns DPAPI and %LOCALAPPDATA%, so run both the refresh-token
+		// write and the bootstrap seal under that profile.
+		ShellUserScope shell_user;
+		if (!shell_user.Begin())
+		{
+			outcome.message = L"Could not switch to the desktop user's profile. "
+				L"Close other setup windows and run setup again.";
+			wipe_bootstrap();
+			return outcome;
+		}
+
+		const std::wstring bootstrap_file = bootstrap_path();
+		post_status(L"Waiting for you to approve this PC...");
+		std::string token_error;
+		if (!host::EnsureTokens(&client, product, &g_cancel, device_code_notify, &token_error))
+		{
+			shell_user.End();
+			outcome.message = g_cancel.load(std::memory_order_acquire)
+				? L"Setup cancelled."
+				: (L"This PC was not approved. Approve the sign-in code in the browser, "
+					L"then run setup again with a fresh code.");
+			wipe_bootstrap();
+			return outcome;
+		}
+
 		post_status(L"Storing your local credential...");
 		const bool sealed = seal_bootstrap(bootstrap_token);
 		emit("credential", sealed ? "ok" : "fail");
 		if (!sealed)
 		{
+			if (!bootstrap_file.empty()) DeleteFileW(bootstrap_file.c_str());
+			shell_user.End();
 			outcome.message = L"Could not store the local credential for this Windows account.";
 			wipe_bootstrap();
 			return outcome;
@@ -438,11 +614,14 @@ namespace
 		emit("self_test", self_test ? "ok" : "fail");
 		if (!self_test)
 		{
+			if (!bootstrap_file.empty()) DeleteFileW(bootstrap_file.c_str());
+			shell_user.End();
 			outcome.message = L"The stored credential did not read back correctly. "
 				L"Run setup again from the same Windows account.";
 			wipe_bootstrap();
 			return outcome;
 		}
+		shell_user.End();
 
 		post_status(L"Quieting background scanners...");
 		const std::wstring scanner_notes = shield::QuietScanners();
@@ -460,19 +639,10 @@ namespace
 		emit("write", installed ? "ok" : "fail");
 		if (!installed)
 		{
+			// Roll the credential back with the failed copy so a retry starts
+			// from a clean state instead of launching against a missing plugin.
+			if (!bootstrap_file.empty()) DeleteFileW(bootstrap_file.c_str());
 			outcome.message = detail;
-			wipe_bootstrap();
-			return outcome;
-		}
-
-		post_status(L"Waiting for you to approve this PC...");
-		std::string token_error;
-		if (!host::EnsureTokens(&client, product, &g_cancel, device_code_notify, &token_error))
-		{
-			outcome.message = g_cancel.load(std::memory_order_acquire)
-				? L"Setup cancelled."
-				: (L"This PC was not approved. Approve the sign-in code in the browser, "
-					L"then run setup again with a fresh code.");
 			wipe_bootstrap();
 			return outcome;
 		}
@@ -766,19 +936,8 @@ namespace
 	}
 }
 
-int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR command_line, int)
+int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
 {
-	// Display-guard child: no window, no UI. It exists only to turn the panel
-	// back on if the installer dies before it can do it itself.
-	if (command_line && wcsstr(command_line, L"--display-guard"))
-	{
-		const wchar_t* pid_text = wcsstr(command_line, L"--display-guard");
-		pid_text += wcslen(L"--display-guard");
-		while (*pid_text == L' ') ++pid_text;
-		const unsigned long pid = wcstoul(pid_text, nullptr, 10);
-		if (pid != 0) return shield::RunDisplayGuard(pid);
-	}
-
 	g_background = CreateSolidBrush(RGB(24, 24, 28));
 	g_field = CreateSolidBrush(RGB(38, 38, 44));
 

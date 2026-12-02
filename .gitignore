@@ -1,5 +1,6 @@
 build-dev/
 build-release/
+provisioned_keys.h
 .vs/
 *.user
 *.suo

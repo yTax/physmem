@@ -1523,7 +1523,11 @@ namespace menu_v2
 				char brand_text[16] = {};
 				char version_text[32] = {};
 				YTXW_XOR_LABEL(brand_text, "Titan");
-				YTXW_XOR_LABEL(version_text, "v3  \xC2\xB7  b3258");
+				if (engine::def::gta_build > 0)
+					snprintf(version_text, sizeof(version_text),
+						"v3  \xC2\xB7  b%d", engine::def::gta_build);
+				else
+					YTXW_XOR_LABEL(version_text, "v3");
 
 				const float  tile  = IM_FLOOR(36.f * fx_s);
 				const float  b_top = br.y - dims::brand_h;

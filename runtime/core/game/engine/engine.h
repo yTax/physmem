@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../runtime_slots.h"
+
 namespace engine
 {
 	namespace def
@@ -36,10 +38,16 @@ namespace engine
 				return last;
 			};
 
+#ifdef CLIENT_DEV_LOCAL
+			// Local dev only: scan the four root pointers directly. Release
+			// builds take them exclusively from the server-signed init_blob
+			// through ytxw_slot(), so a stale or tampered local scan can never
+			// revive ESP/Aimbot.
 			game::offsets::world            = game::c_world::find();
 			game::offsets::replay_interface = game::c_replay_interface::find();
 			game::offsets::viewport         = game::c_view_port::find();
 			game::offsets::camera           = game::c_camera::find();
+#endif
 
 			if (uint64_t occluded_queries = memory::impl::pattern_scan(xor_a("8D 41 FF 48 63 C8 48 8D 05 ? ? ? ? 48 C1 E1 07 48 03 C8 E9"), 0))
 				game::offsets::occluded_queries_array = memory::resolve_rip(occluded_queries + 6);
@@ -632,9 +640,11 @@ namespace engine
 
 		inline auto offsets_tick() -> void
 		{
-
 			if (offsets_resolved.load(std::memory_order_relaxed)) return;
 
+			// Publish the current masked roots before resolving secondary
+			// offsets: the ped-factory fallback below reads offsets::world.
+			game::runtime_slots::refresh();
 			fetch_offsets();
 
 			if (game::offsets::world

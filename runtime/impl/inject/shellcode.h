@@ -77,7 +77,11 @@ namespace inject
 		{
 			if (!addr || !size) return false;
 			DWORD old_protect = 0;
-			return protect_remote(addr, size, PAGE_EXECUTE_READ, old_protect);
+			if (!protect_remote(addr, size, PAGE_EXECUTE_READ, old_protect))
+				return false;
+			FlushInstructionCache(memory::def::process_handle,
+				reinterpret_cast<LPCVOID>(addr), size);
+			return true;
 		}
 
 		inline auto patch_rip_loads(uint8_t* local_code, size_t code_size, uint64_t remote_base, uint64_t local_data_symbol, uint64_t remote_data_addr, int skip_first_n = 0) -> int

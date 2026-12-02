@@ -8,11 +8,15 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -58,6 +62,43 @@ namespace sections
 			inline std::atomic<bool>       stopping { false };
 			inline std::atomic<bool>       refreshing { false };
 			inline HANDLE                  refresh_thread = nullptr;
+			inline std::mutex              mutation_mu;
+			inline std::condition_variable mutation_cv;
+			inline std::deque<std::function<void()>> mutation_jobs;
+			inline std::thread             mutation_thread;
+			inline bool                    mutation_quit = false;
+
+			inline auto mutation_main() -> void
+			{
+				for (;;)
+				{
+					std::function<void()> job;
+					{
+						std::unique_lock<std::mutex> lock(mutation_mu);
+						mutation_cv.wait(lock, [] {
+							return mutation_quit || !mutation_jobs.empty();
+						});
+						if (mutation_quit && mutation_jobs.empty()) return;
+						job = std::move(mutation_jobs.front());
+						mutation_jobs.pop_front();
+					}
+					job();
+				}
+			}
+
+			inline auto post_mutation(std::function<void()> job) -> bool
+			{
+				if (stopping.load(std::memory_order_acquire)) return false;
+				{
+					std::lock_guard<std::mutex> lock(mutation_mu);
+					if (mutation_quit) return false;
+					mutation_jobs.push_back(std::move(job));
+					if (!mutation_thread.joinable())
+						mutation_thread = std::thread(mutation_main);
+				}
+				mutation_cv.notify_one();
+				return true;
+			}
 
 			inline auto now_epoch() -> uint64_t
 			{
@@ -170,6 +211,15 @@ namespace sections
 			inline auto shutdown() -> void
 			{
 				stopping.store(true, std::memory_order_release);
+				{
+					std::lock_guard<std::mutex> lock(mutation_mu);
+					mutation_quit = true;
+				}
+				mutation_cv.notify_all();
+				if (mutation_thread.joinable() &&
+					mutation_thread.get_id() != std::this_thread::get_id())
+					mutation_thread.join();
+
 				HANDLE h = nullptr;
 				{
 					std::lock_guard<std::mutex> lk(cache_mu);
@@ -298,27 +348,29 @@ namespace sections
 				in.title = save_title;
 				in.visibility = "private";
 				in.body = serialize_current();
-
-				cloud_configs::Entry saved;
-				std::string err;
-				if (!cloud_configs::save(in, &saved, &err))
-				{
-					set_error(err);
-					if (out_created) *out_created = false;
-					return false;
-				}
-				saved.marketplace = false;
-				entry_t cached = to_entry(saved);
-				{
-					std::lock_guard<std::mutex> lk(cache_mu);
-					auto kb = profile_keybinds.find(cached.name);
-					if (kb != profile_keybinds.end()) cached.keybind = kb->second;
-				}
-				upsert_cached_entry(cached);
 				if (out_created) *out_created = created;
-				invalidate();
-				request_refresh_async();
-				return true;
+
+				return post_mutation([in]()
+				{
+					cloud_configs::Entry saved;
+					std::string err;
+					if (!cloud_configs::save(in, &saved, &err))
+					{
+						set_error(err);
+						request_refresh_async();
+						return;
+					}
+					saved.marketplace = false;
+					entry_t cached = to_entry(saved);
+					{
+						std::lock_guard<std::mutex> lk(cache_mu);
+						auto kb = profile_keybinds.find(cached.name);
+						if (kb != profile_keybinds.end()) cached.keybind = kb->second;
+					}
+					upsert_cached_entry(cached);
+					invalidate();
+					request_refresh_async();
+				});
 			}
 
 			inline auto sync_config(const std::string& name) -> bool
@@ -326,24 +378,27 @@ namespace sections
 				auto idx = peek_index();
 				auto* e = find_by_name(idx, name);
 				if (!e || !e->marketplace || e->id.empty()) return false;
-				cloud_configs::Entry synced;
-				std::string err;
-				if (!cloud_configs::sync_library(e->id, &synced, &err))
+				const std::string id = e->id;
+				return post_mutation([id]()
 				{
-					set_error(err);
-					return false;
-				}
-				synced.marketplace = true;
-				entry_t cached = to_entry(synced);
-				{
-					std::lock_guard<std::mutex> lk(cache_mu);
-					auto kb = profile_keybinds.find(cached.name);
-					if (kb != profile_keybinds.end()) cached.keybind = kb->second;
-				}
-				upsert_cached_entry(cached);
-				invalidate();
-				request_refresh_async();
-				return true;
+					cloud_configs::Entry synced;
+					std::string err;
+					if (!cloud_configs::sync_library(id, &synced, &err))
+					{
+						set_error(err);
+						return;
+					}
+					synced.marketplace = true;
+					entry_t cached = to_entry(synced);
+					{
+						std::lock_guard<std::mutex> lk(cache_mu);
+						auto kb = profile_keybinds.find(cached.name);
+						if (kb != profile_keybinds.end()) cached.keybind = kb->second;
+					}
+					upsert_cached_entry(cached);
+					invalidate();
+					request_refresh_async();
+				});
 			}
 
 			inline auto load_config(const std::string& name) -> bool
@@ -358,16 +413,24 @@ namespace sections
 				auto idx = peek_index();
 				auto* e = find_by_name(idx, name);
 				if (!e) return false;
-				std::string err;
-				if (!cloud_configs::remove(e->id, &err)) { set_error(err); return false; }
+				const std::string id = e->id;
 				{
 					std::lock_guard<std::mutex> lk(cache_mu);
 					cache.erase(std::remove_if(cache.begin(), cache.end(),
-						[&](const entry_t& item) { return item.id == e->id; }), cache.end());
+						[&](const entry_t& item) { return item.id == id; }), cache.end());
 				}
-				invalidate();
-				request_refresh_async();
-				return true;
+				return post_mutation([id]()
+				{
+					std::string err;
+					if (!cloud_configs::remove(id, &err))
+					{
+						set_error(err);
+						request_refresh_async();
+						return;
+					}
+					invalidate();
+					request_refresh_async();
+				});
 			}
 
 			inline auto rename_config(const std::string& old_name, const std::string& new_name) -> bool
@@ -376,17 +439,26 @@ namespace sections
 				auto idx = peek_index();
 				auto* e = find_by_name(idx, old_name);
 				if (!e || e->marketplace || find_by_name(idx, new_name)) return false;
-				std::string err;
-				if (!cloud_configs::update_meta(e->id, new_name, e->autoload, e->favorite, &err))
-				{ set_error(err); return false; }
+				const std::string id = e->id;
+				const bool autoload = e->autoload;
+				const bool favorite = e->favorite;
 				{
 					std::lock_guard<std::mutex> lk(cache_mu);
 					for (auto& item : cache)
-						if (item.id == e->id) item.name = new_name;
+						if (item.id == id) item.name = new_name;
 				}
-				invalidate();
-				request_refresh_async();
-				return true;
+				return post_mutation([id, new_name, autoload, favorite]()
+				{
+					std::string err;
+					if (!cloud_configs::update_meta(id, new_name, autoload, favorite, &err))
+					{
+						set_error(err);
+						request_refresh_async();
+						return;
+					}
+					invalidate();
+					request_refresh_async();
+				});
 			}
 
 			inline auto set_favorite(const std::string& name, bool fav) -> bool
@@ -394,17 +466,26 @@ namespace sections
 				auto idx = peek_index();
 				auto* e = find_by_name(idx, name);
 				if (!e || e->marketplace) return false;
-				std::string err;
-				if (!cloud_configs::update_meta(e->id, e->name, e->autoload, fav, &err))
-				{ set_error(err); return false; }
+				const std::string id = e->id;
+				const std::string title = e->name;
+				const bool autoload = e->autoload;
 				{
 					std::lock_guard<std::mutex> lk(cache_mu);
 					for (auto& item : cache)
-						if (item.id == e->id) item.favorite = fav;
+						if (item.id == id) item.favorite = fav;
 				}
-				invalidate();
-				request_refresh_async();
-				return true;
+				return post_mutation([id, title, autoload, fav]()
+				{
+					std::string err;
+					if (!cloud_configs::update_meta(id, title, autoload, fav, &err))
+					{
+						set_error(err);
+						request_refresh_async();
+						return;
+					}
+					invalidate();
+					request_refresh_async();
+				});
 			}
 
 			inline auto set_autoload(const std::string& name, bool on) -> bool
@@ -412,20 +493,29 @@ namespace sections
 				auto idx = peek_index();
 				auto* e = find_by_name(idx, name);
 				if (!e || e->marketplace) return false;
-				std::string err;
-				if (!cloud_configs::update_meta(e->id, e->name, on, e->favorite, &err))
-				{ set_error(err); return false; }
+				const std::string id = e->id;
+				const std::string title = e->name;
+				const bool favorite = e->favorite;
 				{
 					std::lock_guard<std::mutex> lk(cache_mu);
 					for (auto& item : cache)
 					{
-						if (item.id == e->id) item.autoload = on;
+						if (item.id == id) item.autoload = on;
 						else if (on && !item.marketplace) item.autoload = false;
 					}
 				}
-				invalidate();
-				request_refresh_async();
-				return true;
+				return post_mutation([id, title, on, favorite]()
+				{
+					std::string err;
+					if (!cloud_configs::update_meta(id, title, on, favorite, &err))
+					{
+						set_error(err);
+						request_refresh_async();
+						return;
+					}
+					invalidate();
+					request_refresh_async();
+				});
 			}
 
 			inline auto set_keybind(const std::string& name, int key) -> bool
@@ -493,34 +583,31 @@ namespace sections
 				return !ce.share_code.empty() && clipboard_set(ce.share_code);
 			}
 
+			inline auto import_share_code(const std::string& code) -> bool;
+
 			inline auto import_from_clipboard(const std::string& name) -> bool
 			{
 				(void)name;
-				std::string code = clipboard_get();
+				const std::string code = clipboard_get();
 				if (code.empty()) return false;
-				std::string err;
-				if (!cloud_configs::import_share(code, keep_binds, &err))
-				{
-					set_error(err);
-					return false;
-				}
-				invalidate();
-				request_refresh_async();
-				return true;
+				return import_share_code(code);
 			}
 
 			inline auto import_share_code(const std::string& code) -> bool
 			{
 				if (code.empty()) return false;
-				std::string err;
-				if (!cloud_configs::import_share(code, keep_binds, &err))
+				const bool keep = keep_binds;
+				return post_mutation([code, keep]()
 				{
-					set_error(err);
-					return false;
-				}
-				invalidate();
-				request_refresh_async();
-				return true;
+					std::string err;
+					if (!cloud_configs::import_share(code, keep, &err))
+					{
+						set_error(err);
+						return;
+					}
+					invalidate();
+					request_refresh_async();
+				});
 			}
 		}
 

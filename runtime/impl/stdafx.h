@@ -147,6 +147,7 @@ namespace fivem
 #include <core/overlay/projector.h>
 
 #include <core/game/runtime_slots.h>
+#include <core/game/thread_join.h>
 #include <core/game/cleanup.h>
 
 #include <impl/reinject.h>

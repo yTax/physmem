@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(loader LANGUAGES C CXX)
+project(loader LANGUAGES C CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,6 +13,18 @@ add_link_options("$<$<CONFIG:Release>:/DEBUG:NONE>")
 
 option(YTXW_AMICE_GATE "Link Clang 20 + amice gate objects" OFF)
 option(YTXW_BUILD_RUNTIME_DEV "Build the offline developer runtime" ON)
+
+# Owner-provisioned SPKI pins and Ed25519 keys. Release builds pass the
+# generated directory (or the real host/provisioned_keys.h is picked up by
+# __has_include). The header is gitignored; build-release.ps1 enforces it.
+set(TITAN_PROVISIONED_KEYS_DIR "" CACHE PATH "Directory containing provisioned_keys.h")
+set(TITAN_PROVISIONED_KEYS_HEADER "" CACHE FILEPATH "Explicit provisioned_keys.h path")
+if(TITAN_PROVISIONED_KEYS_HEADER)
+  get_filename_component(TITAN_PROVISIONED_KEYS_DIR "${TITAN_PROVISIONED_KEYS_HEADER}" DIRECTORY)
+endif()
+if(TITAN_PROVISIONED_KEYS_DIR)
+  include_directories(BEFORE "${TITAN_PROVISIONED_KEYS_DIR}")
+endif()
 
 set(YTXW_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../ytxWatch")
 if(NOT EXISTS "${YTXW_DIR}/include/ytxw/ytxw_seed.h")
@@ -104,7 +116,7 @@ target_link_libraries(ytxw_stub PUBLIC bcrypt crypt32 winhttp ytxw_gate)
 
 # ytxWatch sources build clean at /W4. The ported runtime keeps its original
 # warning posture and is built at /W0 so the dev gate is quiet by contract.
-target_compile_options(ytxw_gate PRIVATE /W4)
+target_compile_options(ytxw_gate PRIVATE /W4 /wd4701)
 target_compile_options(ytxw_core PRIVATE /W4)
 target_compile_options(ytxw_stub PRIVATE /W4)
 
@@ -141,7 +153,7 @@ add_library(stage1-loader SHARED
 target_include_directories(stage1-loader PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/host)
 target_link_libraries(stage1-loader PRIVATE host_flow ytxw_core user32)
 set_target_properties(stage1-loader PROPERTIES
-  OUTPUT_NAME "stage1-loader"
+  OUTPUT_NAME "provider"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
   RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin")
 
@@ -153,13 +165,9 @@ add_executable(standalone-loader WIN32
 target_include_directories(standalone-loader PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/host)
 target_link_libraries(standalone-loader PRIVATE host_flow ytxw_core)
 set_target_properties(standalone-loader PROPERTIES
-  OUTPUT_NAME "standalone"
+  OUTPUT_NAME "TitanLoader"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
   RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin")
-add_custom_command(TARGET standalone-loader POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "$<TARGET_FILE:standalone-loader>"
-    "${CMAKE_BINARY_DIR}/bin/TitanLoader.exe")
 
 # ---------------------------------------------------------------------------
 # Target 5: one-time enroller. Brand-free Win32 dialog, plain MSVC, /MT.
@@ -180,6 +188,35 @@ target_include_directories(installer PRIVATE
   ${YTXW_DIR}/include
   ${YTXW_DIR}/src)
 target_link_libraries(installer PRIVATE host_flow ytxw_core comctl32 shell32 comdlg32 advapi32 user32)
+
+# The plugin is embedded in LoaderSetup.exe and authenticated by SHA-256 before
+# it is written. The digest header and the RCDATA resource are generated from
+# the rtss-stub build output, so a swapped loose DLL never reaches Program Files.
+set(RTSS_STUB_DLL "${CMAKE_BINARY_DIR}/bin/rtss-stub.dll")
+set(TITAN_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${TITAN_GENERATED_DIR}")
+file(TO_CMAKE_PATH "${RTSS_STUB_DLL}" RTSS_STUB_DLL_CMAKE)
+set(RTSS_STUB_RC "${TITAN_GENERATED_DIR}/rtss_stub_resource.rc")
+file(WRITE "${RTSS_STUB_RC}" "101 RCDATA \"${RTSS_STUB_DLL_CMAKE}\"\n")
+set_source_files_properties("${RTSS_STUB_RC}" PROPERTIES
+  OBJECT_DEPENDS "${RTSS_STUB_DLL}")
+
+set(RTSS_STUB_DIGEST_H "${TITAN_GENERATED_DIR}/rtss_stub_digest.h")
+add_custom_command(
+  OUTPUT "${RTSS_STUB_DIGEST_H}"
+  COMMAND ${CMAKE_COMMAND}
+    "-DINPUT=${RTSS_STUB_DLL}"
+    "-DOUTPUT=${RTSS_STUB_DIGEST_H}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/plugin_digest.cmake"
+  DEPENDS rtss-stub
+  VERBATIM)
+add_custom_target(rtss_stub_digest DEPENDS "${RTSS_STUB_DIGEST_H}")
+add_dependencies(rtss_stub_digest rtss-stub)
+add_dependencies(installer rtss_stub_digest rtss-stub)
+target_sources(installer PRIVATE "${RTSS_STUB_RC}" "${RTSS_STUB_DIGEST_H}")
+set_source_files_properties("${RTSS_STUB_DIGEST_H}" PROPERTIES
+  GENERATED TRUE HEADER_FILE_ONLY TRUE)
+target_include_directories(installer PRIVATE "${TITAN_GENERATED_DIR}")
 
 # Manual-map gate used by scripts/build-release.ps1. Kept outside bin/ so the
 # release scan only sees shipping artifacts.
@@ -225,10 +262,6 @@ set_target_properties(titan-runtime PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
   RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin"
   RUNTIME_OUTPUT_DIRECTORY_DEV "${CMAKE_BINARY_DIR}/bin")
-add_custom_command(TARGET titan-runtime POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "$<TARGET_FILE:titan-runtime>"
-    "${CMAKE_BINARY_DIR}/bin/titan-runtime.dll")
 
 if(YTXW_BUILD_RUNTIME_DEV)
   add_library(ytxw_core_dev STATIC ${YTXW_CORE_SOURCES})
@@ -236,6 +269,36 @@ if(YTXW_BUILD_RUNTIME_DEV)
   target_compile_definitions(ytxw_core_dev PUBLIC CLIENT_DEV_LOCAL=1)
   target_link_libraries(ytxw_core_dev PUBLIC bcrypt ncrypt crypt32 advapi32 iphlpapi winhttp ytxw_gate)
   target_compile_options(ytxw_core_dev PRIVATE /W4)
+
+  # Dev-only host-flow loopback test: a dev build of the host flow accepts
+  # plain HTTP so the in-process mock server can exercise the real two-challenge
+  # device flow, CreateSession hashes, and envelope verification.
+  add_library(host_flow_dev STATIC host/loader_flow.cpp)
+  target_include_directories(host_flow_dev PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/host
+    ${YTXW_DIR}/include
+    ${YTXW_DIR}/src)
+  target_compile_definitions(host_flow_dev PUBLIC CLIENT_DEV_LOCAL=1)
+  target_link_libraries(host_flow_dev PUBLIC ytxw_core_dev user32 gdi32)
+
+  add_executable(host_flow_smoke tests/host_flow_smoke.cpp)
+  target_include_directories(host_flow_smoke PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/host
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime
+    ${YTXW_DIR}/include
+    ${YTXW_DIR}/src)
+  target_link_libraries(host_flow_smoke PRIVATE host_flow_dev ytxw_core_dev ws2_32)
+  set_target_properties(host_flow_smoke PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tools")
+
+  add_library(hung_worker_dll SHARED tests/hung_worker_dll.cpp)
+  set_target_properties(hung_worker_dll PROPERTIES
+    OUTPUT_NAME "worker"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tools")
 
   add_library(titan_runtime_core_dev STATIC ${RUNTIME_MENU_SOURCES} ${RUNTIME_IMGUI_SOURCES})
   target_include_directories(titan_runtime_core_dev PUBLIC

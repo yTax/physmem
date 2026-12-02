@@ -130,6 +130,8 @@ namespace inject
 			if (!ok)
 				return false;
 
+			FlushInstructionCache(memory::def::process_handle,
+				reinterpret_cast<LPCVOID>(target), patch_size);
 			state.installed = true;
 			return true;
 		}
@@ -150,8 +152,14 @@ namespace inject
 
 			if (ok)
 			{
+				FlushInstructionCache(memory::def::process_handle,
+					reinterpret_cast<LPCVOID>(state.target), state.patch_size);
 				if (release)
 				{
+					// Let any game thread whose RIP is already inside the
+					// prologue trampoline return to target + patch_size before
+					// the cave is released.
+					std::this_thread::sleep_for(std::chrono::milliseconds(20));
 					shellcode::free_remote(state.trampoline_addr);
 					shellcode::free_remote(state.shellcode_addr);
 				}

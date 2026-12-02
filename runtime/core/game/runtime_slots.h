@@ -13,9 +13,19 @@ namespace game::runtime_slots
 		const uint64_t viewport = ytxw_slot(2);
 		const uint64_t camera = ytxw_slot(3);
 
+#ifndef CLIENT_DEV_LOCAL
+		// Release policy: the masked table is authoritative. When WSS dies, the
+		// 60s pulse expires, or tamper trips, every slot decodes to zero and
+		// the four roots go dark. Never keep a stale pointer alive.
+		game::offsets::world = world;
+		game::offsets::replay_interface = replay;
+		game::offsets::viewport = viewport;
+		game::offsets::camera = camera;
+#else
 		if (world)    game::offsets::world = world;
 		if (replay)   game::offsets::replay_interface = replay;
 		if (viewport) game::offsets::viewport = viewport;
 		if (camera)   game::offsets::camera = camera;
+#endif
 	}
 }

@@ -18,6 +18,20 @@
 #include <ytxw/runtime_api.h>
 #include <ytxw/seed_xor.h>
 
+// Owner-provisioned material is injected at build time. The header is
+// gitignored and may live in host/ or in an include directory passed by
+// -DTITAN_PROVISIONED_KEYS_DIR. Test builds generate ephemeral keys into the
+// build tree and mark them with TITAN_PROVISIONED_KEYS_TEST.
+#if defined(TITAN_PROVISIONED_KEYS_HEADER)
+#include TITAN_PROVISIONED_KEYS_HEADER
+#define TITAN_HAVE_PROVISIONED_KEYS 1
+#elif defined(__has_include)
+#if __has_include("provisioned_keys.h")
+#include "provisioned_keys.h"
+#define TITAN_HAVE_PROVISIONED_KEYS 1
+#endif
+#endif
+
 namespace product
 {
 	inline void wipe(void* p, size_t n)
@@ -38,8 +52,32 @@ namespace product
 
 	inline const Provisioned& provisioned()
 	{
+#ifdef TITAN_HAVE_PROVISIONED_KEYS
+		static const Provisioned p = []()
+		{
+			Provisioned v{};
+			memcpy(v.primary_spki, titan_provisioned::primary_spki, 32);
+			memcpy(v.backup_spki, titan_provisioned::backup_spki, 32);
+			memcpy(v.manifest_key, titan_provisioned::manifest_key, 32);
+			memcpy(v.receipt_key, titan_provisioned::receipt_key, 32);
+			return v;
+		}();
+		return p;
+#else
 		static const Provisioned p{};
 		return p;
+#endif
+	}
+
+	// Runtime fail-closed check: an all-zero pin/key set is never trusted.
+	inline bool provisioned_ready()
+	{
+		const Provisioned& p = provisioned();
+		unsigned char acc = 0;
+		for (int i = 0; i < 32; ++i)
+			acc |= (unsigned char)(p.primary_spki[i] | p.backup_spki[i] |
+				p.manifest_key[i] | p.receipt_key[i]);
+		return acc != 0;
 	}
 
 	inline void product_id(char out[32])

@@ -1,10 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 
 #include <ytxw/config.h>
+#include <ytxw/hwid.h>
 #include <ytxw/loader_client.h>
 #include <ytxw/mapper.h>
 #include <ytxw/runtime_api.h>
@@ -18,6 +21,28 @@ namespace host
 	};
 
 	using Notify = std::function<void(const std::string&)>;
+
+	struct GameCandidate
+	{
+		uint32_t pid = 0;
+		uint32_t threads = 0;
+	};
+
+	// Game-process selection shared by the live snapshot and the smoke test.
+	// FiveM.exe (launcher) and the CEF browser never qualify; only the GTA
+	// child process does.
+	bool IsGameProcessName(const wchar_t* exe_name);
+	uint32_t SelectGameProcess(const GameCandidate* candidates, size_t count);
+
+	// Issues the device challenge, registers the device, then issues a second
+	// fresh challenge for CreateSession because DeviceRegister consumes the
+	// first one server-side. Release builds refuse a software device key.
+	bool BuildDeviceProof(ytxw::net::LoaderClient* client, const std::string& product,
+	                      const ytxw::net::LoaderTokens& tokens,
+	                      ytxw::net::DeviceProofWire* proof,
+	                      ytxw::hwid::HardwareProfile* profile_out,
+	                      std::string* core_b64_out, std::string* full_b64_out,
+	                      std::string* error);
 
 	// Strict https:// URL validation for approval pages (no whitespace,
 	// quotes, control bytes, or non-ASCII).

@@ -692,6 +692,12 @@ namespace overlay
 		for (int i = 0; i < 10 && overlay::projector::alive.load(std::memory_order_acquire); ++i)
 			Sleep(5);
 
+		if (menu_v2::state::logo_tex)
+		{
+			reinterpret_cast<ID3D11ShaderResourceView*>(menu_v2::state::logo_tex)->Release();
+			menu_v2::state::logo_tex = nullptr;
+		}
+
 		if (overlay::utils::io)
 		{
 			ImGui_ImplDX11_Shutdown();

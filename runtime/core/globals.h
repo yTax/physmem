@@ -111,27 +111,34 @@ namespace globals
 			DWORD highest_thread_count = 0;
 
 			HANDLE hSnap = import::call::create_toolhelp32_snapshot(TH32CS_SNAPPROCESS, NULL);
-			PROCESSENTRY32 pe;
-			pe.dwSize = sizeof(PROCESSENTRY32);
+			if (hSnap == INVALID_HANDLE_VALUE)
+				return 0;
 
-			import::call::process32_first(hSnap, &pe);
+			PROCESSENTRY32W pe{};
+			pe.dwSize = sizeof(pe);
 
-			while (import::call::process32_next(hSnap, &pe))
+			if (import::call::process32_first_w(hSnap, &pe))
 			{
-				const size_t cSize = strlen(pe.szExeFile) + 1;
-				wchar_t* wc = new wchar_t[cSize];
-				mbstowcs(wc, pe.szExeFile, cSize);
-
-				if (wcsstr(wc, xor_w(L"FiveM")) && (wcsstr(wc, xor_w(L"GameProcess.exe")) || wcsstr(wc, xor_w(L"GTAProcess.exe"))))
+				do
 				{
-					if (pe.cntThreads > highest_thread_count)
-					{
-						highest_thread_count = pe.cntThreads;
-						pid_with_highest_thread_count = pe.th32ProcessID;
-					}
-				}
+					wchar_t wc[MAX_PATH] = {};
+					wcsncpy_s(wc, pe.szExeFile, _TRUNCATE);
+					_wcslwr_s(wc, wcslen(wc) + 1);
 
-				delete[] wc;
+					// The launcher and its CEF browser share the prefix but are
+					// never the render process; only the GTA child qualifies.
+					if (wcscmp(wc, xor_w(L"fivem.exe")) != 0 &&
+						!wcsstr(wc, xor_w(L"chromebrowser")) &&
+						(wcsstr(wc, xor_w(L"gtaprocess.exe")) ||
+						 wcsstr(wc, xor_w(L"gameprocess.exe"))))
+					{
+						if (pe.cntThreads > highest_thread_count)
+						{
+							highest_thread_count = pe.cntThreads;
+							pid_with_highest_thread_count = pe.th32ProcessID;
+						}
+					}
+				} while (import::call::process32_next_w(hSnap, &pe));
 			}
 
 			import::call::close_handle(hSnap);

@@ -1,0 +1,8 @@
+if(NOT INPUT OR NOT OUTPUT)
+  message(FATAL_ERROR "plugin_digest.cmake requires -DINPUT= and -DOUTPUT=")
+endif()
+if(NOT EXISTS "${INPUT}")
+  message(FATAL_ERROR "plugin payload missing: ${INPUT}")
+endif()
+file(SHA256 "${INPUT}" digest)
+file(WRITE "${OUTPUT}" "#pragma once\n#define RTSS_STUB_SHA256 \"${digest}\"\n")
