@@ -25,10 +25,24 @@ namespace overlay
 			WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
 		constexpr LONG_PTR ex_click_through = ex_base | WS_EX_TRANSPARENT;
 
+		inline auto apply_ex_style(HWND hwnd, LONG_PTR style) -> void
+		{
+			if (!hwnd) return;
+			SetWindowLongPtrA(hwnd, GWL_EXSTYLE, style);
+			// Extended-style changes do not always refresh the hit-test
+			// region on a DirectComposition window until the frame changes.
+			SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+				SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+				SWP_FRAMECHANGED);
+		}
+
 		LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 		{
 			if (msg == WM_MOUSEACTIVATE)
 				return MA_NOACTIVATE;
+
+			if (msg == WM_NCHITTEST && !overlay::utils::menu_opened)
+				return HTTRANSPARENT;
 
 			if (msg == WM_INPUT)
 			{
@@ -770,7 +784,7 @@ namespace overlay
 		overlay::utils::menu_opened = true;
 		if (globals::def::overlay_window)
 		{
-			SetWindowLongPtrA(globals::def::overlay_window, GWL_EXSTYLE,
+			overlay::window::apply_ex_style(globals::def::overlay_window,
 				overlay::window::ex_base);
 		}
 		DEV_LOG("overlay::initialize: dev menu forced open");
@@ -807,7 +821,7 @@ namespace overlay
 				{
 					LONG_PTR ex = GetWindowLongPtrA(hOver, GWL_EXSTYLE);
 					if (!(ex & WS_EX_TRANSPARENT))
-						SetWindowLongPtrA(hOver, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
+						overlay::window::apply_ex_style(hOver, ex | WS_EX_TRANSPARENT);
 					ShowWindow(hOver, SW_HIDE);
 				}
 				globals::def::game_window = nullptr;
@@ -999,19 +1013,22 @@ namespace overlay
 					{
 						menu_key_was_down = true;
 						overlay::utils::menu_opened = !overlay::utils::menu_opened;
-						DEV_LOG("overlay: menu %s", overlay::utils::menu_opened ? "opened" : "closed");
 
 						HWND hOver = globals::def::overlay_window;
 						HWND hGame = globals::def::game_window;
 						if (overlay::utils::menu_opened)
 						{
-							SetWindowLongPtrA(hOver, GWL_EXSTYLE, overlay::window::ex_base);
+							overlay::window::apply_ex_style(hOver, overlay::window::ex_base);
 						}
 						else
 						{
-							SetWindowLongPtrA(hOver, GWL_EXSTYLE, overlay::window::ex_click_through);
+							overlay::window::apply_ex_style(hOver, overlay::window::ex_click_through);
 							if (hGame) SetForegroundWindow(hGame);
 						}
+						DEV_LOG("overlay: menu %s ex=%llx fg=%p game=%p overlay=%p",
+							overlay::utils::menu_opened ? "opened" : "closed",
+							(unsigned long long)GetWindowLongPtrA(hOver, GWL_EXSTYLE),
+							import::call::get_foreground_window(), hGame, hOver);
 					}
 					else if (!menu_key_now_down)
 					{
@@ -1049,7 +1066,7 @@ namespace overlay
 							DEV_LOG("overlay: menu closed");
 							HWND hOver = globals::def::overlay_window;
 							HWND hGame = globals::def::game_window;
-							SetWindowLongPtrA(hOver, GWL_EXSTYLE, overlay::window::ex_click_through);
+							overlay::window::apply_ex_style(hOver, overlay::window::ex_click_through);
 							if (hGame) SetForegroundWindow(hGame);
 						}
 					}
