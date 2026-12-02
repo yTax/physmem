@@ -21,8 +21,14 @@ namespace overlay
 		// Never activate the overlay when it is clicked: FiveM must keep the
 		// foreground/raw-input focus while the menu is open. When the menu is
 		// closed, WS_EX_TRANSPARENT sends clicks straight back to the game.
+		// WS_EX_LAYERED is required for WS_EX_TRANSPARENT to exclude the
+		// window from cross-process hit-testing. Without it the overlay
+		// swallows clicks even though GetWindowLongPtr reports TRANSPARENT.
+		// The swapchain is a composition swapchain, so LAYERED does not
+		// conflict with DXGI; the alpha attributes are only a formality.
 		constexpr LONG_PTR ex_base =
-			WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+			WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
+			WS_EX_NOREDIRECTIONBITMAP;
 		constexpr LONG_PTR ex_click_through = ex_base | WS_EX_TRANSPARENT;
 
 		inline auto apply_ex_style(HWND hwnd, LONG_PTR style) -> void
@@ -147,6 +153,16 @@ namespace overlay
 				DEV_LOG("overlay::window::create: CreateWindowExA failed gle=%lu",
 					(unsigned long)GetLastError());
 				return false;
+			}
+
+			// A layered window must set its attributes or it is not composed.
+			// DirectComposition still provides the actual pixels; alpha 255
+			// keeps the composed surface unchanged.
+			if (!import::call::set_layered_window_attributes(globals::def::overlay_window,
+				0, 255, LWA_ALPHA))
+			{
+				DEV_LOG("overlay::window::create: SetLayeredWindowAttributes failed gle=%lu",
+					(unsigned long)GetLastError());
 			}
 
 			import::call::show_window(globals::def::overlay_window, SW_SHOWDEFAULT);
