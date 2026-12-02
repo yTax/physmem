@@ -49,10 +49,12 @@ namespace memory
 		if (snapshot == INVALID_HANDLE_VALUE)
 			return 0;
 
-		MODULEENTRY32 me = {};
+		// Explicit wide struct: UNICODE/MBCS defines can never change dwSize
+		// or select the ANSI Toolhelp export here.
+		MODULEENTRY32W me = {};
 		me.dwSize = sizeof(me);
 
-		if (!import::call::module32_first(snapshot, &me))
+		if (!import::call::module32_first_w(snapshot, &me))
 		{
 			import::call::close_handle(snapshot);
 			return 0;
@@ -62,6 +64,23 @@ namespace memory
 		def::module_size = me.modBaseSize;
 		import::call::close_handle(snapshot);
 		return def::module_base;
+	}
+
+	inline auto get_module_name() -> std::wstring
+	{
+		HANDLE snapshot = import::call::create_toolhelp32_snapshot(TH32CS_SNAPMODULE, globals::def::pid);
+		if (snapshot == INVALID_HANDLE_VALUE)
+			return std::wstring();
+
+		MODULEENTRY32W me = {};
+		me.dwSize = sizeof(me);
+
+		std::wstring name;
+		if (import::call::module32_first_w(snapshot, &me))
+			name.assign(me.szModule);
+
+		import::call::close_handle(snapshot);
+		return name;
 	}
 
 	inline auto get_module_size() -> size_t
@@ -86,10 +105,19 @@ namespace memory
 		if (snapshot == INVALID_HANDLE_VALUE)
 			return { 0, 0, {} };
 
-		MODULEENTRY32 me = {};
+		wchar_t wanted[MAX_PATH] = {};
+		if (!name || !name[0] ||
+			!MultiByteToWideChar(CP_UTF8, 0, name, -1, wanted, MAX_PATH))
+		{
+			import::call::close_handle(snapshot);
+			return { 0, 0, {} };
+		}
+		_wcslwr_s(wanted, wcslen(wanted) + 1);
+
+		MODULEENTRY32W me = {};
 		me.dwSize = sizeof(me);
 
-		if (!import::call::module32_first(snapshot, &me))
+		if (!import::call::module32_first_w(snapshot, &me))
 		{
 			import::call::close_handle(snapshot);
 			return { 0, 0, {} };
@@ -97,15 +125,19 @@ namespace memory
 
 		do
 		{
-			if (strstr(me.szModule, name))
+			wchar_t module_name[MAX_PATH] = {};
+			wcsncpy_s(module_name, me.szModule, _TRUNCATE);
+			_wcslwr_s(module_name, wcslen(module_name) + 1);
+
+			if (wcsstr(module_name, wanted))
 			{
 				module_info info = { reinterpret_cast<uint64_t>(me.modBaseAddr), me.modBaseSize, {} };
-				strncpy_s(info.path, me.szExePath, MAX_PATH - 1);
+				WideCharToMultiByte(CP_UTF8, 0, me.szExePath, -1, info.path, MAX_PATH, nullptr, nullptr);
 				import::call::close_handle(snapshot);
 				return info;
 			}
 
-		} while (import::call::module32_next(snapshot, &me));
+		} while (import::call::module32_next_w(snapshot, &me));
 
 		import::call::close_handle(snapshot);
 		return { 0, 0, {} };

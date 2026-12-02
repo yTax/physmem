@@ -191,6 +191,8 @@ namespace invoker::natives
 		queue_wedged = false;
 
 		auto core = memory::get_module_by_name("citizen-scripting-core.dll");
+		DEV_LOG("invoker::natives::setup: citizen-scripting-core.dll base=%llx path=%s",
+			(unsigned long long)core.base, core.path);
 		if (!core.base) return false;
 
 		uint64_t native_fn     = core.base + RVA_GET_NATIVE_HANDLER;
@@ -199,7 +201,12 @@ namespace invoker::natives
 		uint64_t natives_begin = memory::read<uint64_t>(native_table + 0x0);
 		uint64_t natives_end   = memory::read<uint64_t>(native_table + 0x8);
 
-		if (!natives_begin || natives_end <= natives_begin) return false;
+		if (!natives_begin || natives_end <= natives_begin)
+		{
+			DEV_LOG("invoker::natives::setup: native table invalid begin=%llx end=%llx",
+				(unsigned long long)natives_begin, (unsigned long long)natives_end);
+			return false;
+		}
 
 		const size_t count = (size_t)((natives_end - natives_begin) / 8);
 		const uint64_t main_lo = memory::def::module_base;
@@ -217,14 +224,24 @@ namespace invoker::natives
 			orig_func = fn;
 			break;
 		}
-		if (!slot_addr) return false;
+		if (!slot_addr)
+		{
+			DEV_LOG("invoker::natives::setup: anchor slot not found");
+			return false;
+		}
 
 		queue_addr = inject::shellcode::alloc_remote(QUEUE_SIZE, PAGE_READWRITE);
-		if (!queue_addr) { slot_addr = orig_func = 0; return false; }
+		if (!queue_addr)
+		{
+			DEV_LOG("invoker::natives::setup: queue allocation failed");
+			slot_addr = orig_func = 0;
+			return false;
+		}
 
 		cave_addr = inject::shellcode::alloc_remote(CAVE_SIZE, PAGE_READWRITE);
 		if (!cave_addr)
 		{
+			DEV_LOG("invoker::natives::setup: cave allocation failed");
 			inject::shellcode::free_remote(queue_addr);
 			queue_addr = 0; slot_addr = orig_func = 0;
 			return false;
@@ -240,12 +257,16 @@ namespace invoker::natives
 			!inject::shellcode::make_executable(cave_addr, sizeof(buf)) ||
 			!memory::write<uint64_t>(slot_addr, cave_addr))
 		{
+			DEV_LOG("invoker::natives::setup: cave install failed");
 			inject::shellcode::free_remote(cave_addr);
 			inject::shellcode::free_remote(queue_addr);
 			queue_addr = cave_addr = slot_addr = orig_func = 0;
 			return false;
 		}
 
+		DEV_LOG("invoker::natives::setup: ok queue=%llx cave=%llx slot=%llx",
+			(unsigned long long)queue_addr, (unsigned long long)cave_addr,
+			(unsigned long long)slot_addr);
 		return true;
 	}
 

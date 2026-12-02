@@ -144,5 +144,35 @@ namespace globals
 			import::call::close_handle(hSnap);
 			return pid_with_highest_thread_count;
 		}
+
+#ifdef CLIENT_DEV_LOCAL
+		auto get_process_name(DWORD pid) -> std::wstring
+		{
+			if (!pid) return std::wstring();
+
+			HANDLE hSnap = import::call::create_toolhelp32_snapshot(TH32CS_SNAPPROCESS, NULL);
+			if (hSnap == INVALID_HANDLE_VALUE)
+				return std::wstring();
+
+			PROCESSENTRY32W pe{};
+			pe.dwSize = sizeof(pe);
+
+			std::wstring name;
+			if (import::call::process32_first_w(hSnap, &pe))
+			{
+				do
+				{
+					if (pe.th32ProcessID == pid)
+					{
+						name.assign(pe.szExeFile);
+						break;
+					}
+				} while (import::call::process32_next_w(hSnap, &pe));
+			}
+
+			import::call::close_handle(hSnap);
+			return name;
+		}
+#endif
 	}
 }

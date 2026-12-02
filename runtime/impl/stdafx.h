@@ -54,6 +54,8 @@
 
 #include <impl/security/print/print.h>
 
+#include <impl/dev_diag.h>
+
 #include <core/game/math.h>
 
 #include <impl/security/import/import_hider.h>

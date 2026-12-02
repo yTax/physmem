@@ -59,10 +59,17 @@ namespace overlay
 				&overlay::context::device, &feature_level, &overlay::context::context);
 
 			if (FAILED(res))
+			{
+				DEV_LOG("init_d3d: D3D11CreateDevice(HARDWARE) hr=%08lx", (unsigned long)res);
 				res = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, create_device_flags,
 					feature_level_array, 2, D3D11_SDK_VERSION,
 					&overlay::context::device, &feature_level, &overlay::context::context);
-			if (FAILED(res)) return false;
+			}
+			if (FAILED(res))
+			{
+				DEV_LOG("init_d3d: D3D11CreateDevice(WARP) hr=%08lx", (unsigned long)res);
+				return false;
+			}
 
 			IDXGIDevice* dxgi_device = nullptr;
 			IDXGIAdapter* adapter = nullptr;
@@ -71,6 +78,7 @@ namespace overlay
 				FAILED(dxgi_device->GetAdapter(&adapter)) ||
 				FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))))
 			{
+				DEV_LOG("init_d3d: DXGI device/adapter/factory query failed");
 				if (factory) factory->Release();
 				if (adapter) adapter->Release();
 				if (dxgi_device) dxgi_device->Release();
@@ -98,26 +106,52 @@ namespace overlay
 
 			if (FAILED(res))
 			{
+				DEV_LOG("init_d3d: CreateSwapChainForComposition hr=%08lx", (unsigned long)res);
 				dxgi_device->Release();
 				return false;
 			}
 
 			res = DCompositionCreateDevice(dxgi_device, IID_PPV_ARGS(&overlay::context::dcomp_device));
 			dxgi_device->Release();
-			if (FAILED(res)) return false;
+			if (FAILED(res))
+			{
+				DEV_LOG("init_d3d: DCompositionCreateDevice hr=%08lx", (unsigned long)res);
+				return false;
+			}
 
 			res = overlay::context::dcomp_device->CreateTargetForHwnd(window, TRUE, &overlay::context::dcomp_target);
-			if (FAILED(res)) return false;
+			if (FAILED(res))
+			{
+				DEV_LOG("init_d3d: CreateTargetForHwnd hr=%08lx", (unsigned long)res);
+				return false;
+			}
 			res = overlay::context::dcomp_device->CreateVisual(&overlay::context::dcomp_visual);
-			if (FAILED(res)) return false;
+			if (FAILED(res))
+			{
+				DEV_LOG("init_d3d: CreateVisual hr=%08lx", (unsigned long)res);
+				return false;
+			}
 			res = overlay::context::dcomp_visual->SetContent(overlay::context::swap_chain);
-			if (FAILED(res)) return false;
+			if (FAILED(res))
+			{
+				DEV_LOG("init_d3d: SetContent hr=%08lx", (unsigned long)res);
+				return false;
+			}
 			res = overlay::context::dcomp_target->SetRoot(overlay::context::dcomp_visual);
-			if (FAILED(res)) return false;
+			if (FAILED(res))
+			{
+				DEV_LOG("init_d3d: SetRoot hr=%08lx", (unsigned long)res);
+				return false;
+			}
 			res = overlay::context::dcomp_device->Commit();
-			if (FAILED(res)) return false;
+			if (FAILED(res))
+			{
+				DEV_LOG("init_d3d: Commit hr=%08lx", (unsigned long)res);
+				return false;
+			}
 
 			overlay::defs::create_render_target();
+			DEV_LOG("init_d3d: ok");
 			return true;
 		}
 

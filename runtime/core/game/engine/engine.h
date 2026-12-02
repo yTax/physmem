@@ -11,20 +11,67 @@ namespace engine
 
 	namespace impl
 	{
+		inline auto build_from_module_name() -> int
+		{
+			const std::wstring module = memory::get_module_name();
+			if (module.empty())
+				return 0;
+
+			// FiveM_b3258_GTAProcess.exe -> 3258. Require a _b/b- marker and
+			// at least three digits so random letters in a path cannot match.
+			for (size_t i = 1; i + 3 < module.size(); ++i)
+			{
+				if (module[i] != L'b' && module[i] != L'B')
+					continue;
+				if (module[i - 1] != L'_' && module[i - 1] != L'-')
+					continue;
+
+				int value = 0;
+				size_t digits = 0;
+				size_t j = i + 1;
+				while (j < module.size() && module[j] >= L'0' && module[j] <= L'9' && digits < 6)
+				{
+					value = value * 10 + (int)(module[j] - L'0');
+					++j;
+					++digits;
+				}
+
+				if (digits >= 3 && value > 0)
+					return value;
+			}
+			return 0;
+		}
+
 		auto get_gta_build() -> int
 		{
 			uint64_t addr = memory::impl::pattern_scan(xor_a("4C 8D 3D ? ? ? ? 80 38"), 0);
-			if (!addr)
-				return -1;
+			if (addr)
+			{
+				std::string s = memory::read_string(memory::resolve_rip(addr, 7, 3), 64);
+				if (!s.empty())
+				{
+					// strtol never throws; stoi on a changed signature could.
+					char* end = nullptr;
+					const long build = strtol(s.c_str(), &end, 10);
+					if (end != s.c_str() && build > 0 && build < 100000)
+						return (int)build;
+					DEV_LOG("get_gta_build: non-numeric build string '%s'", s.c_str());
+				}
+			}
+			else
+			{
+				DEV_LOG("get_gta_build: primary pattern missed");
+			}
 
-			std::string s = memory::read_string(memory::resolve_rip(addr, 7, 3));
-			if (s.empty())
-				return -1;
+			const int fallback = build_from_module_name();
+			if (fallback)
+			{
+				DEV_LOG("get_gta_build: module-name fallback b%d", fallback);
+				return fallback;
+			}
 
-			size_t pos = 0;
-			int build = std::stoi(s, &pos);
-
-			return (pos > 0) ? build : -1;
+			DEV_LOG("get_gta_build: no build resolved");
+			return 0;
 		}
 
 		auto fetch_offsets() -> void
@@ -634,6 +681,13 @@ namespace engine
 					game::offsets::veh::engine_state = off;
 			}
 
+			DEV_LOG("fetch_offsets: world=%llx replay=%llx viewport=%llx camera=%llx occluded=%llx health=%x",
+				(unsigned long long)game::offsets::world,
+				(unsigned long long)game::offsets::replay_interface,
+				(unsigned long long)game::offsets::viewport,
+				(unsigned long long)game::offsets::camera,
+				(unsigned long long)game::offsets::occluded_queries_array,
+				(unsigned)game::offsets::health);
 		}
 
 		inline std::atomic<bool> offsets_resolved { false };

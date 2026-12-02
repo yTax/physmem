@@ -154,8 +154,28 @@ namespace
 	{
 		for (int i = 0; i < 600 && !runtime::should_stop(); ++i)
 		{
-			if (reinject::find_game_window())
+			// Resolve ownership before the window so a changed class name is
+			// not the only way to identify the game surface.
+			if (!globals::def::pid)
 			{
+				globals::def::pid = globals::engine::get_process_id();
+#ifdef CLIENT_DEV_LOCAL
+				if (globals::def::pid)
+				{
+					DEV_LOG("wait_for_game_ready: pid=%lu exe=%ls",
+						(unsigned long)globals::def::pid,
+						globals::engine::get_process_name(globals::def::pid).c_str());
+				}
+#endif
+			}
+
+			HWND window = reinject::find_game_window();
+			if (window)
+			{
+				globals::def::game_window = window;
+#ifdef CLIENT_DEV_LOCAL
+				reinject::log_game_window(window, "wait_for_game_ready: game_window");
+#endif
 				if (runtime::wait_stop(300) == WAIT_OBJECT_0) return;
 				return;
 			}
@@ -206,10 +226,13 @@ namespace
 
 	auto cheat_run(const YtxwSessionHandoff* handoff) -> void
 	{
+		DEV_LOG("cheat_run: start");
 		runtime::init_stop();
 		// A missing import makes every later resolve a null dereference.
 		// Tear down cleanly instead of faulting inside the mapped image.
-		if (!import::hider::setup_hider())
+		const bool imports_ok = import::hider::setup_hider();
+		DEV_LOG("cheat_run: setup_hider=%d", imports_ok ? 1 : 0);
+		if (!imports_ok)
 		{
 			runtime::request_stop();
 			restore_and_join();
@@ -222,7 +245,9 @@ namespace
 			? (ytxw::YtxwHostMode)handoff->host_mode
 			: ytxw::YTXW_HOST_SHARED_PROCESS);
 #endif
-		if (!ytxw_runtime_configure(&cfg))
+		const bool configured = ytxw_runtime_configure(&cfg) != 0;
+		DEV_LOG("cheat_run: ytxw_runtime_configure=%d", configured ? 1 : 0);
+		if (!configured)
 		{
 			if (handoff == &g_handoff) SecureZeroMemory(&g_handoff, sizeof(g_handoff));
 			runtime::request_stop();
@@ -230,7 +255,9 @@ namespace
 			return;
 		}
 		arm_snapshot(handoff, cfg);
-		if (!ytxw_runtime_start(handoff, on_terminate))
+		const bool started = ytxw_runtime_start(handoff, on_terminate) != 0;
+		DEV_LOG("cheat_run: ytxw_runtime_start=%d", started ? 1 : 0);
+		if (!started)
 		{
 			disarm_snapshot();
 			if (handoff == &g_handoff) SecureZeroMemory(&g_handoff, sizeof(g_handoff));
@@ -308,7 +335,11 @@ int titan_dev_run()
 	// Offline: no server, WSS, RTSS, DPAPI, or Amice. Root pointers come from
 	// the local dev table when one is compiled in; feature offsets still come
 	// from fetch_offsets() against the running FiveM build.
+	dev_diag::init();
+	DEV_LOG("titan-dev: start");
 	cheat_run(nullptr);
+	DEV_LOG("titan-dev: exit");
+	dev_diag::shutdown();
 	return 0;
 }
 #endif

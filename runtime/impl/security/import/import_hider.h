@@ -28,8 +28,6 @@ namespace import
 		BOOL(*f_show_window)(HWND hWnd, int nCmdShow) = nullptr;
 		BOOL(*f_beep)(DWORD dwFreq, DWORD dwDuration) = nullptr;
 		HANDLE(*f_create_toolhelp32_snapshot)(DWORD dwFlags, DWORD th32ProcessID) = nullptr;
-		BOOL(*f_process32_first)(HANDLE hSnapshot, LPPROCESSENTRY32 lppe) = nullptr;
-		BOOL(*f_process32_next)(HANDLE hSnapshot, LPPROCESSENTRY32 lppe) = nullptr;
 		BOOL(*f_get_cursor_pos)(LPPOINT lpPoint) = nullptr;
 		LONG(*f_get_window_long_a)(HWND hWnd, int nIndex) = nullptr;
 		HWND(*f_find_window_a)(LPCSTR lpClassName, LPCSTR lpWindowName) = nullptr;
@@ -42,8 +40,8 @@ namespace import
 		LONG(*f_nt_query_virtual_memory)(HANDLE ProcessHandle, PVOID BaseAddress, ULONG MemoryInformationClass, PVOID MemoryInformation, SIZE_T MemoryInformationLength, PSIZE_T ReturnLength) = nullptr;
 		LONG(*f_nt_allocate_virtual_memory)(HANDLE ProcessHandle, PVOID* BaseAddress, ULONG_PTR ZeroBits, PSIZE_T RegionSize, ULONG AllocationType, ULONG Protect) = nullptr;
 		LONG(*f_nt_free_virtual_memory)(HANDLE ProcessHandle, PVOID* BaseAddress, PSIZE_T RegionSize, ULONG FreeType) = nullptr;
-		BOOL(*f_module32_first)(HANDLE hSnapshot, LPMODULEENTRY32 lpme) = nullptr;
-		BOOL(*f_module32_next)(HANDLE hSnapshot, LPMODULEENTRY32 lpme) = nullptr;
+		BOOL(*f_module32_first_w)(HANDLE hSnapshot, LPMODULEENTRY32W lpme) = nullptr;
+		BOOL(*f_module32_next_w)(HANDLE hSnapshot, LPMODULEENTRY32W lpme) = nullptr;
 		BOOL(*f_close_handle)(HANDLE hObject) = nullptr;
 		SIZE_T(*f_virtual_query_ex)(HANDLE hProcess, LPCVOID lpAddress, PMEMORY_BASIC_INFORMATION lpBuffer, SIZE_T dwLength) = nullptr;
 		HWND(*f_get_console_window)() = nullptr;
@@ -87,15 +85,29 @@ namespace import
 		{
 			spoof_func;
 
-			HMODULE user_32 = c_importer(LoadLibraryA).get()(xor_a("user32.dll"));
-			HMODULE kernel_32 = c_importer(LoadLibraryA).get()(xor_a("Kernel32.dll"));
-			HMODULE ntdll = c_importer(LoadLibraryA).get()(xor_a("ntdll.dll"));
-			HMODULE win32u = c_importer(LoadLibraryA).get()(xor_a("win32u.dll"));
-			HMODULE dwmapi = c_importer(LoadLibraryA).get()(xor_a("dwmapi.dll"));
-			HMODULE advapi_32 = c_importer(LoadLibraryA).get()(xor_a("advapi32.dll"));
+			auto load_library = c_importer(LoadLibraryA).get();
+			auto get_proc_address_ptr = c_importer(GetProcAddress).get();
+			if (!load_library || !get_proc_address_ptr)
+			{
+				DEV_LOG("setup_hider: missing loader exports LoadLibraryA=%p GetProcAddress=%p",
+					(void*)load_library, (void*)get_proc_address_ptr);
+				return false;
+			}
+
+			HMODULE user_32 = load_library(xor_a("user32.dll"));
+			HMODULE kernel_32 = load_library(xor_a("Kernel32.dll"));
+			HMODULE ntdll = load_library(xor_a("ntdll.dll"));
+			HMODULE win32u = load_library(xor_a("win32u.dll"));
+			HMODULE dwmapi = load_library(xor_a("dwmapi.dll"));
+			HMODULE advapi_32 = load_library(xor_a("advapi32.dll"));
 
 			if (!user_32 || !kernel_32 || !ntdll || !win32u || !dwmapi || !advapi_32)
+			{
+				DEV_LOG("setup_hider: missing system module user32=%p kernel32=%p ntdll=%p win32u=%p dwmapi=%p advapi32=%p",
+					(void*)user_32, (void*)kernel_32, (void*)ntdll, (void*)win32u,
+					(void*)dwmapi, (void*)advapi_32);
 				return false;
+			}
 
 			void* v_set_menu = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("SetMenu"));
 			void* v_lookup_privilege_value = (void*)c_importer(GetProcAddress).get()(advapi_32, xor_a("LookupPrivilegeValueA"));
@@ -121,8 +133,6 @@ namespace import
 			void* v_show_window = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("ShowWindow"));
 			void* v_beep = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Beep"));
 			void* v_create_toolhelp32_snapshot = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("CreateToolhelp32Snapshot"));
-			void* v_process32_first = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Process32First"));
-			void* v_process32_next = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Process32Next"));
 			void* v_get_cursor_pos = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("GetCursorPos"));
 			void* v_get_window_long_a = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("GetWindowLongA"));
 			void* v_find_window_a = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("FindWindowA"));
@@ -135,8 +145,8 @@ namespace import
 			void* v_nt_query_virtual_memory      = (void*)c_importer(GetProcAddress).get()(ntdll, xor_a("NtQueryVirtualMemory"));
 			void* v_nt_allocate_virtual_memory   = (void*)c_importer(GetProcAddress).get()(ntdll, xor_a("NtAllocateVirtualMemory"));
 			void* v_nt_free_virtual_memory       = (void*)c_importer(GetProcAddress).get()(ntdll, xor_a("NtFreeVirtualMemory"));
-			void* v_module32_first = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Module32First"));
-			void* v_module32_next = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Module32Next"));
+			void* v_module32_first = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Module32FirstW"));
+			void* v_module32_next = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("Module32NextW"));
 			void* v_close_handle = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("CloseHandle"));
 			void* v_virtual_query_ex = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("VirtualQueryEx"));
 			void* v_get_console_window = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("GetConsoleWindow"));
@@ -173,6 +183,107 @@ namespace import
 			void* v_load_cursor_a = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("LoadCursorA"));
 			void* v_send_input = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("SendInput"));
 
+			// Every pointer is dereferenced later without a null check. A
+			// single missing export (forwarder drift, stripped host, newer
+			// Windows build) must fail setup instead of faulting inside the
+			// mapped image.
+#ifdef CLIENT_DEV_LOCAL
+#define TITAN_IMPORT_NAME(export_name) #export_name
+#else
+#define TITAN_IMPORT_NAME(export_name) nullptr
+#endif
+#define TITAN_IMPORT_CHECK(export_name, value) { TITAN_IMPORT_NAME(export_name), (void*)(value) }
+			const struct { const char* name; void* value; } resolved[] =
+			{
+				TITAN_IMPORT_CHECK(SetMenu, v_set_menu),
+				TITAN_IMPORT_CHECK(LookupPrivilegeValueA, v_lookup_privilege_value),
+				TITAN_IMPORT_CHECK(AdjustTokenPrivileges, v_adjust_token_privileges),
+				TITAN_IMPORT_CHECK(OpenProcessToken, v_open_process_token),
+				TITAN_IMPORT_CHECK(GetTokenInformation, v_get_token_information),
+				TITAN_IMPORT_CHECK(GetCurrentProcess, v_get_current_process),
+				TITAN_IMPORT_CHECK(Process32FirstW, v_process32_first_w),
+				TITAN_IMPORT_CHECK(Process32NextW, v_process32_next_w),
+				TITAN_IMPORT_CHECK(GetExitCodeProcess, v_get_exit_code_process),
+				TITAN_IMPORT_CHECK(WaitForSingleObject, v_wait_for_single_object),
+				TITAN_IMPORT_CHECK(MultiByteToWideChar, v_multi_byte_to_wide_char),
+				TITAN_IMPORT_CHECK(GetProcessId, v_get_process_id),
+				TITAN_IMPORT_CHECK(OpenProcess, v_open_process),
+				TITAN_IMPORT_CHECK(Thread32First, v_thread32_first),
+				TITAN_IMPORT_CHECK(Thread32Next, v_thread32_next),
+				TITAN_IMPORT_CHECK(OpenThread, v_open_thread),
+				TITAN_IMPORT_CHECK(SuspendThread, v_suspend_thread),
+				TITAN_IMPORT_CHECK(ResumeThread, v_resume_thread),
+				TITAN_IMPORT_CHECK(Sleep, v_sleep),
+				TITAN_IMPORT_CHECK(GetLastError, v_get_last_error),
+				TITAN_IMPORT_CHECK(GetExitCodeThread, v_get_exit_code_thread),
+				TITAN_IMPORT_CHECK(ShowWindow, v_show_window),
+				TITAN_IMPORT_CHECK(Beep, v_beep),
+				TITAN_IMPORT_CHECK(CreateToolhelp32Snapshot, v_create_toolhelp32_snapshot),
+				TITAN_IMPORT_CHECK(GetCursorPos, v_get_cursor_pos),
+				TITAN_IMPORT_CHECK(GetWindowLongA, v_get_window_long_a),
+				TITAN_IMPORT_CHECK(FindWindowA, v_find_window_a),
+				TITAN_IMPORT_CHECK(GetForegroundWindow, v_get_foreground_window),
+				TITAN_IMPORT_CHECK(GetAsyncKeyState, v_get_async_key_state),
+				TITAN_IMPORT_CHECK(CreateFileA, v_create_file_a),
+				TITAN_IMPORT_CHECK(NtReadVirtualMemory, v_nt_read_virtual_memory),
+				TITAN_IMPORT_CHECK(NtWriteVirtualMemory, v_nt_write_virtual_memory),
+				TITAN_IMPORT_CHECK(NtProtectVirtualMemory, v_nt_protect_virtual_memory),
+				TITAN_IMPORT_CHECK(NtQueryVirtualMemory, v_nt_query_virtual_memory),
+				TITAN_IMPORT_CHECK(NtAllocateVirtualMemory, v_nt_allocate_virtual_memory),
+				TITAN_IMPORT_CHECK(NtFreeVirtualMemory, v_nt_free_virtual_memory),
+				TITAN_IMPORT_CHECK(Module32FirstW, v_module32_first),
+				TITAN_IMPORT_CHECK(Module32NextW, v_module32_next),
+				TITAN_IMPORT_CHECK(CloseHandle, v_close_handle),
+				TITAN_IMPORT_CHECK(VirtualQueryEx, v_virtual_query_ex),
+				TITAN_IMPORT_CHECK(GetConsoleWindow, v_get_console_window),
+				TITAN_IMPORT_CHECK(SetConsoleTitleA, v_set_console_title_a),
+				TITAN_IMPORT_CHECK(GetClientRect, v_get_client_rect),
+				TITAN_IMPORT_CHECK(MoveWindow, v_move_window),
+				TITAN_IMPORT_CHECK(SetLayeredWindowAttributes, v_set_layered_window_attributes),
+				TITAN_IMPORT_CHECK(SetWindowLongA, v_set_window_long_a),
+				TITAN_IMPORT_CHECK(RegisterClassExA, v_register_class_ex_a),
+				TITAN_IMPORT_CHECK(CreateWindowExA, v_create_window_ex_a),
+				TITAN_IMPORT_CHECK(DefWindowProcA, v_def_window_proc_a),
+				TITAN_IMPORT_CHECK(SetWindowPos, v_set_window_pos),
+				TITAN_IMPORT_CHECK(SetTokenInformation, v_set_token_information),
+				TITAN_IMPORT_CHECK(DuplicateTokenEx, v_duplicate_token_ex),
+				TITAN_IMPORT_CHECK(CreateProcessAsUserA, v_create_process_as_user_a),
+				TITAN_IMPORT_CHECK(GetModuleFileNameA, v_get_module_file_name_a),
+				TITAN_IMPORT_CHECK(GetCurrentProcessId, v_get_current_process_id),
+				TITAN_IMPORT_CHECK(PeekMessageA, v_peek_message_a),
+				TITAN_IMPORT_CHECK(TranslateMessage, v_translate_message),
+				TITAN_IMPORT_CHECK(DispatchMessageA, v_dispatch_message_a),
+				TITAN_IMPORT_CHECK(VirtualAllocEx, v_virtual_alloc_ex),
+				TITAN_IMPORT_CHECK(VirtualFreeEx, v_virtual_free_ex),
+				TITAN_IMPORT_CHECK(VirtualProtectEx, v_virtual_protect_ex),
+				TITAN_IMPORT_CHECK(CreateRemoteThread, v_create_remote_thread),
+				TITAN_IMPORT_CHECK(SetWindowDisplayAffinity, v_set_window_display_affinity),
+				TITAN_IMPORT_CHECK(DwmRegisterThumbnail, v_dwm_register_thumbnail),
+				TITAN_IMPORT_CHECK(DwmUpdateThumbnailProperties, v_dwm_update_thumbnail_properties),
+				TITAN_IMPORT_CHECK(DwmUnregisterThumbnail, v_dwm_unregister_thumbnail),
+				TITAN_IMPORT_CHECK(DestroyWindow, v_destroy_window),
+				TITAN_IMPORT_CHECK(IsWindow, v_is_window),
+				TITAN_IMPORT_CHECK(GetModuleHandleA, v_get_module_handle_a),
+				TITAN_IMPORT_CHECK(LoadLibraryA, v_load_library_a),
+				TITAN_IMPORT_CHECK(GetProcAddress, v_get_proc_address),
+				TITAN_IMPORT_CHECK(LoadCursorA, v_load_cursor_a),
+				TITAN_IMPORT_CHECK(SendInput, v_send_input),
+			};
+#undef TITAN_IMPORT_CHECK
+#undef TITAN_IMPORT_NAME
+
+			bool missing = false;
+			for (const auto& entry : resolved)
+			{
+				if (!entry.value)
+				{
+					DEV_LOG("setup_hider: missing export %s", entry.name);
+					missing = true;
+				}
+			}
+			if (missing)
+				return false;
+
 			*(void**)&defines::f_set_menu = v_set_menu;
 			*(void**)&defines::f_lookup_privilege_value = v_lookup_privilege_value;
 			*(void**)&defines::f_adjust_token_privileges = v_adjust_token_privileges;
@@ -197,8 +308,6 @@ namespace import
 			*(void**)&defines::f_show_window = v_show_window;
 			*(void**)&defines::f_beep = v_beep;
 			*(void**)&defines::f_create_toolhelp32_snapshot = v_create_toolhelp32_snapshot;
-			*(void**)&defines::f_process32_first = v_process32_first;
-			*(void**)&defines::f_process32_next = v_process32_next;
 			*(void**)&defines::f_get_cursor_pos = v_get_cursor_pos;
 			*(void**)&defines::f_get_window_long_a = v_get_window_long_a;
 			*(void**)&defines::f_find_window_a = v_find_window_a;
@@ -211,8 +320,8 @@ namespace import
 			*(void**)&defines::f_nt_query_virtual_memory      = v_nt_query_virtual_memory;
 			*(void**)&defines::f_nt_allocate_virtual_memory   = v_nt_allocate_virtual_memory;
 			*(void**)&defines::f_nt_free_virtual_memory       = v_nt_free_virtual_memory;
-			*(void**)&defines::f_module32_first = v_module32_first;
-			*(void**)&defines::f_module32_next = v_module32_next;
+			*(void**)&defines::f_module32_first_w = v_module32_first;
+			*(void**)&defines::f_module32_next_w = v_module32_next;
 			*(void**)&defines::f_close_handle = v_close_handle;
 			*(void**)&defines::f_virtual_query_ex = v_virtual_query_ex;
 			*(void**)&defines::f_get_console_window = v_get_console_window;
@@ -423,20 +532,6 @@ namespace import
 			return defines::f_create_toolhelp32_snapshot(dwFlags, th32ProcessID);
 		}
 
-		BOOL process32_first(HANDLE hSnapshot, LPPROCESSENTRY32 lppe)
-		{
-			spoof_func;
-
-			return defines::f_process32_first(hSnapshot, lppe);
-		}
-
-		BOOL process32_next(HANDLE hSnapshot, LPPROCESSENTRY32 lppe)
-		{
-			spoof_func;
-
-			return defines::f_process32_next(hSnapshot, lppe);
-		}
-
 		BOOL get_cursor_pos(LPPOINT lpPoint)
 		{
 			spoof_func;
@@ -521,18 +616,18 @@ namespace import
 			return defines::f_nt_free_virtual_memory(ProcessHandle, BaseAddress, RegionSize, FreeType);
 		}
 
-		BOOL module32_first(HANDLE hSnapshot, LPMODULEENTRY32 lpme)
+		BOOL module32_first_w(HANDLE hSnapshot, LPMODULEENTRY32W lpme)
 		{
 			spoof_func;
 
-			return defines::f_module32_first(hSnapshot, lpme);
+			return defines::f_module32_first_w(hSnapshot, lpme);
 		}
 
-		BOOL module32_next(HANDLE hSnapshot, LPMODULEENTRY32 lpme)
+		BOOL module32_next_w(HANDLE hSnapshot, LPMODULEENTRY32W lpme)
 		{
 			spoof_func;
 
-			return defines::f_module32_next(hSnapshot, lpme);
+			return defines::f_module32_next_w(hSnapshot, lpme);
 		}
 
 		BOOL close_handle(HANDLE hObject)

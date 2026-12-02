@@ -50,6 +50,7 @@ namespace
 	std::atomic<bool> g_running{ false };
 	std::atomic<bool> g_cancel{ false };
 	bool g_closing = false;
+	bool g_setup_succeeded = false;
 	std::string g_activation_url;
 
 	std::wstring utf8_to_wide(const std::string& text)
@@ -790,6 +791,67 @@ namespace
 		}
 	}
 
+	// Delete the running setup executable without spawning cmd/powershell or
+	// any other host process. The default data stream is renamed to an ADS so
+	// the mapped image keeps its data while the directory entry goes away.
+	// FAT32 and other filesystems that reject stream renames are left alone.
+	void schedule_self_delete()
+	{
+		wchar_t path[MAX_PATH] = {};
+		if (!GetModuleFileNameW(nullptr, path, MAX_PATH))
+			return;
+
+		HANDLE file = CreateFileW(path,
+			DELETE | SYNCHRONIZE,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (file == INVALID_HANDLE_VALUE)
+			return;
+
+		std::vector<BYTE> buffer(sizeof(FILE_RENAME_INFO) + sizeof(L":wtf"));
+		auto* rename_info = reinterpret_cast<FILE_RENAME_INFO*>(buffer.data());
+		const wchar_t stream[] = L":wtf";
+		rename_info->ReplaceIfExists = TRUE;
+		rename_info->RootDirectory = nullptr;
+		rename_info->FileNameLength = (DWORD)(wcslen(stream) * sizeof(wchar_t));
+		memcpy(rename_info->FileName, stream, rename_info->FileNameLength);
+
+		const BOOL renamed = SetFileInformationByHandle(file, FileRenameInfo,
+			rename_info, (DWORD)buffer.size());
+		CloseHandle(file);
+		if (!renamed)
+			return;
+
+		HANDLE delete_handle = CreateFileW(path,
+			DELETE | SYNCHRONIZE,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (delete_handle != INVALID_HANDLE_VALUE)
+		{
+			FILE_DISPOSITION_INFO disposition{};
+			disposition.DeleteFile = TRUE;
+			SetFileInformationByHandle(delete_handle, FileDispositionInfo,
+				&disposition, sizeof(disposition));
+			CloseHandle(delete_handle);
+		}
+
+		// Windows 11 24H2+ leaves the directory entry behind after the legacy
+		// disposition call. POSIX semantics unlink it immediately; older
+		// builds fail the open and fall through silently.
+		HANDLE unlink_handle = CreateFileW(path,
+			DELETE | SYNCHRONIZE,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (unlink_handle != INVALID_HANDLE_VALUE)
+		{
+			FILE_DISPOSITION_INFO_EX disposition{};
+			disposition.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
+			SetFileInformationByHandle(unlink_handle, FileDispositionInfoEx,
+				&disposition, sizeof(disposition));
+			CloseHandle(unlink_handle);
+		}
+	}
+
 	LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	{
 		switch (msg)
@@ -908,6 +970,8 @@ namespace
 					}
 					MessageBoxW(hwnd, outcome->message.c_str(), L"Setup",
 						MB_OK | (outcome->ok ? MB_ICONINFORMATION : MB_ICONWARNING));
+					if (outcome->ok)
+						g_setup_succeeded = true;
 				}
 				delete outcome;
 			}
@@ -945,6 +1009,8 @@ namespace
 				ytxw::crypto::SecureWipe(g_activation_url.data(), g_activation_url.size());
 				g_activation_url.clear();
 			}
+			if (g_setup_succeeded)
+				schedule_self_delete();
 			PostQuitMessage(0);
 			return 0;
 		}

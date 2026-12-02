@@ -104,7 +104,11 @@ namespace overlay
 
 			ATOM cls = import::call::register_class_ex_a(&wc);
 			if (!cls && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+			{
+				DEV_LOG("overlay::window::create: RegisterClassExA failed gle=%lu",
+					(unsigned long)GetLastError());
 				return false;
+			}
 			class_registered = true;
 
 			globals::def::overlay_window = import::call::create_window_ex_a(
@@ -115,11 +119,17 @@ namespace overlay
 				NULL, NULL, wc.hInstance, NULL);
 
 			if (!globals::def::overlay_window)
+			{
+				DEV_LOG("overlay::window::create: CreateWindowExA failed gle=%lu",
+					(unsigned long)GetLastError());
 				return false;
+			}
 
 			import::call::show_window(globals::def::overlay_window, SW_SHOWDEFAULT);
 			UpdateWindow(globals::def::overlay_window);
 
+			DEV_LOG("overlay::window::create: hwnd=%p class=%s rect=%d,%d %dx%d",
+				globals::def::overlay_window, class_name, win_x, win_y, win_w, win_h);
 			return true;
 		}
 	}
@@ -735,9 +745,26 @@ namespace overlay
 
 		if (!overlay::setup_d3d())
 		{
+			DEV_LOG("overlay::initialize: setup_d3d failed");
 			overlay::shutdown();
 			return false;
 		}
+
+		DEV_LOG("overlay::initialize: hwnd=%p overlay_size=%dx%d",
+			globals::def::overlay_window,
+			(int)overlay::utils::overlay_size.x, (int)overlay::utils::overlay_size.y);
+
+#ifdef CLIENT_DEV_LOCAL
+		// The developer sees the menu immediately after attaching, and both
+		// the configured menu key and VK_INSERT toggle it below.
+		overlay::utils::menu_opened = true;
+		if (globals::def::overlay_window)
+		{
+			SetWindowLongPtrA(globals::def::overlay_window, GWL_EXSTYLE,
+				WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP);
+		}
+		DEV_LOG("overlay::initialize: dev menu forced open");
+#endif
 
 		HANDLE hr_timer = CreateWaitableTimerExW(nullptr, nullptr,
 			CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -745,6 +772,7 @@ namespace overlay
 			hr_timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
 
 		auto target_tp = std::chrono::steady_clock::now();
+		bool first_present_logged = false;
 
 		while (!runtime::should_stop())
 		{
@@ -950,12 +978,18 @@ namespace overlay
 				{
 					int menu_key_vk = settings::misc::menu_key_vk();
 					static bool menu_key_was_down = false;
-					const bool menu_key_now_down = (import::call::get_async_key_state(menu_key_vk) & 0x8000) != 0;
+					const bool menu_key_now_down =
+						(import::call::get_async_key_state(menu_key_vk) & 0x8000) != 0
+#ifdef CLIENT_DEV_LOCAL
+						|| (import::call::get_async_key_state(VK_INSERT) & 0x8000) != 0
+#endif
+						;
 
 					if (menu_key_now_down && !menu_key_was_down && game_active)
 					{
 						menu_key_was_down = true;
 						overlay::utils::menu_opened = !overlay::utils::menu_opened;
+						DEV_LOG("overlay: menu %s", overlay::utils::menu_opened ? "opened" : "closed");
 
 						HWND hOver = globals::def::overlay_window;
 						HWND hGame = globals::def::game_window;
@@ -1004,6 +1038,7 @@ namespace overlay
 						{
 							menu_v2::state::close_request = false;
 							overlay::utils::menu_opened   = false;
+							DEV_LOG("overlay: menu closed");
 							HWND hOver = globals::def::overlay_window;
 							HWND hGame = globals::def::game_window;
 							SetWindowLongPtrA(hOver, GWL_EXSTYLE, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP);
@@ -1085,7 +1120,12 @@ namespace overlay
 
 					__try
 					{
-						overlay::context::swap_chain->Present(0, 0);
+						const HRESULT present_hr = overlay::context::swap_chain->Present(0, 0);
+						if (!first_present_logged && SUCCEEDED(present_hr))
+						{
+							first_present_logged = true;
+							DEV_LOG("overlay: first frame presented");
+						}
 					}
 					__except (EXCEPTION_EXECUTE_HANDLER) { }
 				}

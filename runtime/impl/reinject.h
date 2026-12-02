@@ -2,32 +2,100 @@
 
 namespace reinject
 {
-	inline auto is_candidate_game_window(HWND h) -> bool
+	// Hidden CEF/NUI helper windows are smaller than the game surface. A
+	// candidate must be visible and larger than 320x240; when a target PID is
+	// known, ownership wins over the class name so a loading FiveM build whose
+	// window class changed slightly still attaches.
+	inline auto is_game_window_class(HWND h) -> bool
 	{
-		if (!h || !IsWindow(h) || !IsWindowVisible(h)) return false;
 		char cls[64] = {};
 		if (!GetClassNameA(h, cls, sizeof(cls))) return false;
-		if (strcmp(cls, GAME_WINDOW_CLASS) != 0) return false;
+		return strcmp(cls, GAME_WINDOW_CLASS) == 0;
+	}
+
+	inline auto is_candidate_game_window(HWND h, DWORD owner_pid, bool require_class) -> bool
+	{
+		if (!h || !IsWindow(h) || !IsWindowVisible(h)) return false;
+
 		RECT rc{};
 		if (!GetClientRect(h, &rc)) return false;
-		return (rc.right - rc.left) > 320 && (rc.bottom - rc.top) > 240;
+		int width  = rc.right - rc.left;
+		int height = rc.bottom - rc.top;
+
+		// During loading the client rect can lag the window rect. Fall back
+		// to the outer size before rejecting the window as a CEF helper.
+		if (width <= 320 || height <= 240)
+		{
+			RECT wr{};
+			if (GetWindowRect(h, &wr))
+			{
+				width  = wr.right - wr.left;
+				height = wr.bottom - wr.top;
+			}
+		}
+		if (width <= 320 || height <= 240) return false;
+
+		if (owner_pid)
+		{
+			DWORD window_pid = 0;
+			GetWindowThreadProcessId(h, &window_pid);
+			if (window_pid != owner_pid) return false;
+			return require_class ? is_game_window_class(h) : true;
+		}
+
+		return is_game_window_class(h);
 	}
+
+	struct window_search
+	{
+		HWND  found;
+		DWORD owner_pid;
+		bool  require_class;
+	};
 
 	inline BOOL CALLBACK enum_game_window(HWND h, LPARAM out)
 	{
-		if (!is_candidate_game_window(h)) return TRUE;
-		*reinterpret_cast<HWND*>(out) = h;
+		auto* search = reinterpret_cast<window_search*>(out);
+		if (!search || !is_candidate_game_window(h, search->owner_pid, search->require_class)) return TRUE;
+		search->found = h;
 		return FALSE;
 	}
 
-	// Hidden CEF/NUI grcWindow instances are smaller than the game surface;
-	// only a visible client larger than 320x240 may own the overlay.
 	inline auto find_game_window() -> HWND
 	{
-		HWND found = nullptr;
-		EnumWindows(&enum_game_window, reinterpret_cast<LPARAM>(&found));
-		return found;
+		// Prefer the known class inside the GTA process, then any visible
+		// top-level window owned by that process (loading builds can rename
+		// the class), then the historical class-only scan.
+		if (globals::def::pid)
+		{
+			window_search owned_class{ nullptr, globals::def::pid, true };
+			EnumWindows(&enum_game_window, reinterpret_cast<LPARAM>(&owned_class));
+			if (owned_class.found) return owned_class.found;
+
+			window_search owned{ nullptr, globals::def::pid, false };
+			EnumWindows(&enum_game_window, reinterpret_cast<LPARAM>(&owned));
+			if (owned.found) return owned.found;
+		}
+
+		window_search by_class{ nullptr, 0, true };
+		EnumWindows(&enum_game_window, reinterpret_cast<LPARAM>(&by_class));
+		return by_class.found;
 	}
+
+#ifdef CLIENT_DEV_LOCAL
+	inline auto log_game_window(HWND h, const char* tag) -> void
+	{
+		char cls[128] = {};
+		RECT rc{};
+		DWORD pid = 0;
+		if (h) GetClassNameA(h, cls, sizeof(cls));
+		if (h) GetClientRect(h, &rc);
+		if (h) GetWindowThreadProcessId(h, &pid);
+		DEV_LOG("%s: hwnd=%p pid=%lu class=%s client=%ldx%ld",
+			tag, h, (unsigned long)pid, cls,
+			(long)(rc.right - rc.left), (long)(rc.bottom - rc.top));
+	}
+#endif
 
 	inline auto is_game_alive() -> bool
 	{
@@ -212,22 +280,36 @@ namespace reinject
 
 	inline auto attach() -> void
 	{
-		while (!globals::def::game_window && !runtime::should_stop())
+		// Resolve the PID and process handle first: find_game_window() then
+		// prefers a visible top-level window owned by that exact process.
+		while ((!globals::def::pid || !memory::def::process_handle) && !runtime::should_stop())
 		{
-			globals::def::game_window = find_game_window();
-			if (globals::def::game_window) break;
+			if (!globals::def::pid)
+				globals::def::pid = globals::engine::get_process_id();
+			if (globals::def::pid)
+			{
+				memory::def::process_handle = import::call::open_process(
+					PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION,
+					FALSE, globals::def::pid);
+				DEV_LOG("attach: OpenProcess pid=%lu handle=%p gle=%lu",
+					(unsigned long)globals::def::pid, memory::def::process_handle,
+					(unsigned long)import::call::get_last_error());
+			}
+			if (memory::def::process_handle) break;
 			if (runtime::wait_stop(1000) == WAIT_OBJECT_0) return;
 		}
 		if (runtime::should_stop()) return;
 
-		while ((!globals::def::pid || !memory::def::process_handle) && !runtime::should_stop())
+		while (!globals::def::game_window && !runtime::should_stop())
 		{
-			globals::def::pid = globals::engine::get_process_id();
-			if (globals::def::pid)
-				memory::def::process_handle = import::call::open_process(
-					PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION,
-					FALSE, globals::def::pid);
-			if (memory::def::process_handle) break;
+			globals::def::game_window = find_game_window();
+			if (globals::def::game_window)
+			{
+#ifdef CLIENT_DEV_LOCAL
+				log_game_window(globals::def::game_window, "attach: game_window");
+#endif
+				break;
+			}
 			if (runtime::wait_stop(1000) == WAIT_OBJECT_0) return;
 		}
 		if (runtime::should_stop()) return;
@@ -236,16 +318,37 @@ namespace reinject
 		{
 			memory::def::module_base = memory::get_module_base();
 			memory::def::module_size = memory::get_module_size();
-			if (memory::def::module_base && memory::def::module_size) break;
+			if (memory::def::module_base && memory::def::module_size)
+			{
+				DEV_LOG("attach: module base=%llx size=%llx name=%ls",
+					(unsigned long long)memory::def::module_base,
+					(unsigned long long)memory::def::module_size,
+					memory::get_module_name().c_str());
+				break;
+			}
 			if (runtime::wait_stop(1000) == WAIT_OBJECT_0) return;
 		}
 		if (runtime::should_stop()) return;
 
+		// A changed build signature must not block the overlay forever. Try
+		// the pattern, then the module-name build, then settle on 3258.
+		int build_attempts = 0;
 		while (!engine::def::gta_build && !runtime::should_stop())
 		{
-			engine::def::gta_build = engine::impl::get_gta_build();
-			if (engine::def::gta_build) break;
-			if (runtime::wait_stop(1000) == WAIT_OBJECT_0) return;
+			const int build = engine::impl::get_gta_build();
+			if (build > 0)
+			{
+				engine::def::gta_build = build;
+				DEV_LOG("attach: gta_build=%d", build);
+				break;
+			}
+			if (++build_attempts >= 5)
+			{
+				engine::def::gta_build = 3258;
+				DEV_LOG("attach: gta_build defaulted to 3258 after %d retries", build_attempts);
+				break;
+			}
+			if (runtime::wait_stop(200) == WAIT_OBJECT_0) return;
 		}
 		if (runtime::should_stop()) return;
 
@@ -259,7 +362,11 @@ namespace reinject
 		engine::impl::fetch_offsets();
 
 		const uint16_t mz = mem::read<uint16_t>(memory::def::module_base);
-		if (mz != 0x5A4D) return;
+		if (mz != 0x5A4D)
+		{
+			DEV_LOG("attach: main module MZ mismatch (%04x)", (unsigned)mz);
+			return;
+		}
 
 		invoker::natives::setup();
 	}
