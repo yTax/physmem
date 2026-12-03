@@ -55,13 +55,14 @@ $gateLog | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "build-gate failed" }
 
 $build = if ($Arch -eq "x86") { Join-Path $root "build-release-x86" } else { Join-Path $root "build-release" }
+$platform = if ($Arch -eq "x86") { "Win32" } else { "x64" }
 $bin = Join-Path $build "bin"
 # Remove stale artifact names from earlier layouts so the clean-binary scan
 # only sees this build's shipping set.
 if (Test-Path $bin) {
     Get-ChildItem $bin -File | Remove-Item -Force
 }
-$configure = & cmake -S $root -B $build -G "Visual Studio 17 2022" -A $Arch `
+$configure = & cmake -S $root -B $build -G "Visual Studio 17 2022" -A $platform `
     -DYTXW_AMICE_GATE=ON -DYTXW_BUILD_RUNTIME_DEV=OFF `
     "-DTITAN_PROVISIONED_KEYS_DIR=$keysDir" 2>&1
 $configure | ForEach-Object { Write-Host $_ }
