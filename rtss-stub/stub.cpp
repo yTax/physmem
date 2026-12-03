@@ -17,11 +17,23 @@ namespace
 {
 	std::atomic<bool> g_active{ false };
 	std::atomic<bool> g_loading{ false };
+	std::atomic<bool> g_shutdown{ false };
 	std::atomic<DWORD> g_hotkey_tid{ 0 };
 	std::mutex g_thread_mu;
 	HANDLE g_hotkey_thread = nullptr;
+	HANDLE g_hotkey_ready = nullptr;
 	HANDLE g_loader_thread = nullptr;
 	ytxw::mapper::MappedImage g_stage1{};
+
+	// Keep this image mapped for the life of RTSS.exe. A worker inside a
+	// WinHTTP timeout must never resume in memory the plugin loader freed.
+	void pin_self()
+	{
+		static HMODULE pinned = nullptr;
+		if (pinned) return;
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+			GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)&pin_self, &pinned);
+	}
 
 	// Decodes the credential path onto the stack so the literal is not in
 	// .rdata (scan-clean gate).
@@ -171,6 +183,13 @@ namespace
 			return false;
 		}
 
+		// Teardown may have started while the network request was in flight.
+		if (g_shutdown.load(std::memory_order_acquire))
+		{
+			ytxw::crypto::SecureWipe(opened.plaintext.data(), opened.plaintext.size());
+			return false;
+		}
+
 		ytxw::mapper::MappedImage image;
 		bool mapped = ytxw::mapper::MapInProcess(opened.plaintext.data(), opened.plaintext.size(), &image);
 		ytxw::crypto::SecureWipe(opened.plaintext.data(), opened.plaintext.size());
@@ -244,6 +263,10 @@ namespace
 	DWORD WINAPI loader_worker(LPVOID)
 	{
 		(void)load_stage1();
+		// Stop() may have returned while this thread was still inside a network
+		// timeout; reclaim whatever the late map installed.
+		if (g_shutdown.load(std::memory_order_acquire))
+			panic();
 		g_loading.store(false, std::memory_order_release);
 		return 0;
 	}
@@ -269,17 +292,32 @@ namespace
 			g_loading.store(false, std::memory_order_release);
 	}
 
-	DWORD WINAPI hotkey_loop(LPVOID)
+	DWORD WINAPI hotkey_loop(LPVOID param)
 	{
+		HANDLE ready = (HANDLE)param;
+
+		// Materialize this thread's message queue before anyone can post to it.
+		// PostThreadMessageW silently fails on a thread without a queue, and a
+		// lost WM_QUIT lets the pump run past FreeLibrary.
+		MSG msg;
+		PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
 		g_hotkey_tid.store(GetCurrentThreadId(), std::memory_order_release);
-		if (!RegisterHotKey(nullptr, 1, MOD_CONTROL | MOD_ALT, VK_F9) ||
-			!RegisterHotKey(nullptr, 2, MOD_CONTROL | MOD_ALT, VK_F10))
+
+		const bool f9 = RegisterHotKey(nullptr, 1, MOD_CONTROL | MOD_ALT, VK_F9) != FALSE;
+		const bool f10 = RegisterHotKey(nullptr, 2, MOD_CONTROL | MOD_ALT, VK_F10) != FALSE;
+		if (ready)
 		{
+			SetEvent(ready);
+			ready = nullptr;
+		}
+		if (!f9 || !f10)
+		{
+			if (f9) UnregisterHotKey(nullptr, 1);
+			if (f10) UnregisterHotKey(nullptr, 2);
 			g_hotkey_tid.store(0, std::memory_order_release);
 			return 0;
 		}
 
-		MSG msg;
 		while (GetMessageW(&msg, nullptr, 0, 0) > 0)
 		{
 			if (msg.message == WM_HOTKEY)
@@ -315,57 +353,114 @@ namespace
 		g_hotkey_tid.store(0, std::memory_order_release);
 		return 0;
 	}
-	HWND g_rtss_window = nullptr;
 
 	void ensure_hotkey_thread()
 	{
 		std::lock_guard<std::mutex> lock(g_thread_mu);
-		if (g_hotkey_thread) return;
-		g_hotkey_thread = CreateThread(nullptr, 0, hotkey_loop, nullptr, 0, nullptr);
+		if (g_hotkey_thread)
+		{
+			if (WaitForSingleObject(g_hotkey_thread, 0) != WAIT_OBJECT_0)
+				return;
+			// A pump that failed to register its hotkeys has already exited;
+			// a later Start is allowed to try again.
+			CloseHandle(g_hotkey_thread);
+			g_hotkey_thread = nullptr;
+			if (g_hotkey_ready)
+			{
+				CloseHandle(g_hotkey_ready);
+				g_hotkey_ready = nullptr;
+			}
+		}
+		HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		if (!ready) return;
+		HANDLE thread = CreateThread(nullptr, 0, hotkey_loop, ready, 0, nullptr);
+		if (!thread)
+		{
+			CloseHandle(ready);
+			return;
+		}
+		g_hotkey_thread = thread;
+		g_hotkey_ready = ready;
 	}
 
 	void stop_hotkey_thread()
 	{
-		HANDLE hotkey = nullptr;
-		DWORD tid = 0;
+		HANDLE thread = nullptr;
+		HANDLE ready = nullptr;
 		{
 			std::lock_guard<std::mutex> lock(g_thread_mu);
-			hotkey = g_hotkey_thread;
+			thread = g_hotkey_thread;
+			ready = g_hotkey_ready;
 			g_hotkey_thread = nullptr;
-			tid = g_hotkey_tid.load(std::memory_order_acquire);
+			g_hotkey_ready = nullptr;
 		}
-		if (hotkey)
+		if (!thread)
 		{
-			if (tid) PostThreadMessageW(tid, WM_QUIT, 0, 0);
-			if (WaitForSingleObject(hotkey, 1000) == WAIT_OBJECT_0)
-				CloseHandle(hotkey);
+			if (ready) CloseHandle(ready);
+			return;
 		}
+		// Wait until the pump signalled that its queue exists, so WM_QUIT
+		// can no longer be dropped.
+		if (ready)
+		{
+			WaitForSingleObject(ready, 10000);
+			CloseHandle(ready);
+		}
+		const DWORD tid = g_hotkey_tid.load(std::memory_order_acquire);
+		if (tid) PostThreadMessageW(tid, WM_QUIT, 0, 0);
+		if (WaitForSingleObject(thread, 10000) == WAIT_OBJECT_0)
+			CloseHandle(thread);
+	}
+
+	void stop_loader_thread()
+	{
+		HANDLE loader = nullptr;
+		{
+			std::lock_guard<std::mutex> lock(g_thread_mu);
+			loader = g_loader_thread;
+			g_loader_thread = nullptr;
+		}
+		if (!loader) return;
+		if (WaitForSingleObject(loader, 15000) != WAIT_OBJECT_0)
+		{
+			// Still inside a WinHTTP timeout. The image is pinned, and the
+			// worker re-checks g_shutdown when the load returns.
+			return;
+		}
+		CloseHandle(loader);
+		// The loader may have mapped after the first panic; reclaim it.
+		panic();
 	}
 
 	void stop_session()
 	{
+		g_shutdown.store(true, std::memory_order_release);
 		panic();
 		stop_hotkey_thread();
+		stop_loader_thread();
 	}
 }
 
-// RTSS client-plugin ABI. RTSS.exe is 32-bit; Setup is called after the
-// plugin is loaded, Start when the OSD/hook engine comes up, and Stop before
-// the plugin is unloaded or the OSD is shut down. No threads are created in
-// DllMain: the hotkey pump is started from Setup/Start only.
+// RTSS client-plugin ABI. RTSS.exe is 32-bit. The host calls Setup(NULL) as a
+// capability probe while enumerating plugins and may free the DLL immediately
+// afterwards, so Setup must never create a thread or any other resource. Start
+// runs once the plugin is actually enabled, and Stop always precedes unload.
 extern "C" __declspec(dllexport) BOOL __cdecl Setup(HWND hwnd)
 {
-	g_rtss_window = hwnd;
-	ensure_hotkey_thread();
+	// A non-NULL window is a configuration request; this plugin has no UI.
+	(void)hwnd;
 	return TRUE;
 }
 
-extern "C" __declspec(dllexport) void __cdecl Start()
+extern "C" __declspec(dllexport) BOOL __cdecl Start()
 {
-	// RTSS calls Start on boot and whenever the OSD profile reloads. Mapping
-	// the cheat here would re-inject during a PC check after the user pressed
-	// Ctrl+Alt+F10. Activation stays on the explicit hotkey only.
+	// Pin before any worker can exist: if the host frees the plugin while a
+	// load is inside a network timeout, the worker must not resume in unmapped
+	// memory. Mapping still happens on the explicit hotkey only.
+	pin_self();
+	g_shutdown.store(false, std::memory_order_release);
 	ensure_hotkey_thread();
+	return TRUE;
 }
 
 extern "C" __declspec(dllexport) void __cdecl Stop()
@@ -396,28 +491,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
 	}
 	else if (reason == DLL_PROCESS_DETACH && reserved == nullptr)
 	{
-		// Explicit unload from the RTSS UI (not process termination): give the
-		// session a bounded chance to restore FiveM caves and free the mapped
-		// images before the plugin code itself disappears.
-		panic();
-		stop_hotkey_thread();
-
-		HANDLE loader = nullptr;
-		{
-			std::lock_guard<std::mutex> lock(g_thread_mu);
-			loader = g_loader_thread;
-			g_loader_thread = nullptr;
-		}
-		if (loader)
-		{
-			if (WaitForSingleObject(loader, 15000) == WAIT_OBJECT_0)
-			{
-				CloseHandle(loader);
-				// The loader may have finished mapping after the first panic;
-				// reclaim anything it installed before returning from detach.
-				panic();
-			}
-		}
+		// Fallback for a host that frees the plugin without calling Stop. The
+		// image is pinned from Start, so this is only reached when the module
+		// was never started.
+		stop_session();
 	}
 	return TRUE;
 }
