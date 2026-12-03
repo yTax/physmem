@@ -1,0 +1,8 @@
+LIBRARY rtss-stub
+EXPORTS
+    Setup
+    Start
+    Stop
+    GetPluginName
+    GetPluginDesc
+    GetPluginVersion

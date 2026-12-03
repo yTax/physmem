@@ -391,6 +391,14 @@ namespace
 		return ok;
 	}
 
+	bool enable_plugin(const std::wstring& rtss_dir)
+	{
+		SHCreateDirectoryExW(nullptr, (rtss_dir + L"\\Profiles").c_str(), nullptr);
+		const std::wstring config = rtss_dir + L"\\Profiles\\Config";
+		return WritePrivateProfileStringW(L"Plugins", L"TitanOverlay.dll",
+			L"1", config.c_str()) != FALSE;
+	}
+
 	bool install_payload(const std::wstring& rtss_dir, std::wstring* detail)
 	{
 		HMODULE self = GetModuleHandleW(nullptr);
@@ -423,7 +431,7 @@ namespace
 
 		const std::wstring plugin_dir = rtss_dir + L"\\Plugins\\Client";
 		SHCreateDirectoryExW(nullptr, plugin_dir.c_str(), nullptr);
-		const std::wstring target = plugin_dir + L"\\OverlayUtility.dll";
+		const std::wstring target = plugin_dir + L"\\TitanOverlay.dll";
 		const std::wstring temporary = target + L".tmp-" +
 			std::to_wstring(GetCurrentProcessId());
 
@@ -671,6 +679,11 @@ namespace
 			wipe_bootstrap();
 			return outcome;
 		}
+
+		if (!enable_plugin(rtss_dir))
+			emit("plugin_enable", "fail");
+		else
+			emit("plugin_enable", "ok");
 
 		post_status(L"Starting RivaTuner Statistics Server...");
 		const bool started = shield::LaunchRtssDesktopUser(rtss_exe);

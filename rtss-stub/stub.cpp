@@ -315,89 +315,17 @@ namespace
 		g_hotkey_tid.store(0, std::memory_order_release);
 		return 0;
 	}
-}
+	HWND g_rtss_window = nullptr;
 
-extern "C" __declspec(dllexport) DWORD WINAPI GetPluginCaps(DWORD)
-{
-	return 1;
-}
-
-extern "C" __declspec(dllexport) const char* WINAPI GetPluginName()
-{
-	return "RTSS Utility OSD";
-}
-
-extern "C" __declspec(dllexport) const char* WINAPI GetPluginDesc()
-{
-	return "RivaTuner Statistics Server OSD provider";
-}
-
-extern "C" __declspec(dllexport) DWORD WINAPI GetPluginVersion()
-{
-	return 0x00010000;
-}
-
-extern "C" __declspec(dllexport) BOOL WINAPI GetPluginConfig(LPSTR)
-{
-	return TRUE;
-}
-
-extern "C" __declspec(dllexport) BOOL WINAPI SetPluginConfig(LPSTR)
-{
-	return TRUE;
-}
-
-extern "C" __declspec(dllexport) DWORD WINAPI RTS_GetRTSSVersion()
-{
-	return 0;
-}
-
-extern "C" __declspec(dllexport) DWORD WINAPI RTS_GetRTSSProfile(LPSTR)
-{
-	return 0;
-}
-
-extern "C" __declspec(dllexport) DWORD WINAPI RTS_GetRTSSProfileProperty(LPSTR, LPSTR, LPSTR, DWORD)
-{
-	return 0;
-}
-
-extern "C" __declspec(dllexport) LPVOID WINAPI RTS_GetRTSSSharedMemory()
-{
-	return nullptr;
-}
-
-extern "C" __declspec(dllexport) LPVOID WINAPI RTS_GetGlobalHook()
-{
-	return nullptr;
-}
-
-// Minimal working OSD provider callback for manual inspection.
-extern "C" __declspec(dllexport) int WINAPI LoaderOsdRender(char* out, int cap)
-{
-	if (!out || cap <= 0) return 0;
-	const char* text = "OSD ready";
-	int n = 0;
-	while (text[n] && n + 1 < cap) { out[n] = text[n]; ++n; }
-	out[n] = 0;
-	return 1;
-}
-
-BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
-{
-	if (reason == DLL_PROCESS_ATTACH)
+	void ensure_hotkey_thread()
 	{
-		DisableThreadLibraryCalls(hModule);
 		std::lock_guard<std::mutex> lock(g_thread_mu);
+		if (g_hotkey_thread) return;
 		g_hotkey_thread = CreateThread(nullptr, 0, hotkey_loop, nullptr, 0, nullptr);
 	}
-	else if (reason == DLL_PROCESS_DETACH && reserved == nullptr)
-	{
-		// Explicit unload from the RTSS UI (not process termination): give the
-		// session a bounded chance to restore FiveM caves and free the mapped
-		// images before the plugin code itself disappears.
-		panic();
 
+	void stop_hotkey_thread()
+	{
 		HANDLE hotkey = nullptr;
 		DWORD tid = 0;
 		{
@@ -412,6 +340,66 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
 			if (WaitForSingleObject(hotkey, 1000) == WAIT_OBJECT_0)
 				CloseHandle(hotkey);
 		}
+	}
+
+	void stop_session()
+	{
+		panic();
+		stop_hotkey_thread();
+	}
+}
+
+// RTSS client-plugin ABI. RTSS.exe is 32-bit; Setup is called after the
+// plugin is loaded, Start when the OSD/hook engine comes up, and Stop before
+// the plugin is unloaded or the OSD is shut down. No threads are created in
+// DllMain: the hotkey pump is started from Setup/Start only.
+extern "C" __declspec(dllexport) BOOL __cdecl Setup(HWND hwnd)
+{
+	g_rtss_window = hwnd;
+	ensure_hotkey_thread();
+	return TRUE;
+}
+
+extern "C" __declspec(dllexport) void __cdecl Start()
+{
+	ensure_hotkey_thread();
+	if (!g_active.load(std::memory_order_acquire))
+		start_load();
+}
+
+extern "C" __declspec(dllexport) void __cdecl Stop()
+{
+	stop_session();
+}
+
+extern "C" __declspec(dllexport) const char* __cdecl GetPluginName()
+{
+	return "Titan";
+}
+
+extern "C" __declspec(dllexport) const char* __cdecl GetPluginDesc()
+{
+	return "RivaTuner Statistics Server client plugin";
+}
+
+extern "C" __declspec(dllexport) DWORD __cdecl GetPluginVersion()
+{
+	return 0x00010000;
+}
+
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+	{
+		DisableThreadLibraryCalls(hModule);
+	}
+	else if (reason == DLL_PROCESS_DETACH && reserved == nullptr)
+	{
+		// Explicit unload from the RTSS UI (not process termination): give the
+		// session a bounded chance to restore FiveM caves and free the mapped
+		// images before the plugin code itself disappears.
+		panic();
+		stop_hotkey_thread();
 
 		HANDLE loader = nullptr;
 		{

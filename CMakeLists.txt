@@ -146,7 +146,8 @@ target_link_libraries(host_flow PUBLIC ytxw_core user32 gdi32)
 # for the activation hotkey and message loop.
 # ---------------------------------------------------------------------------
 add_library(rtss-stub SHARED
-  rtss-stub/stub.cpp)
+  rtss-stub/stub.cpp
+  rtss-stub/rtss-stub.def)
 target_include_directories(rtss-stub PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/host)
 target_link_libraries(rtss-stub PRIVATE ytxw_stub user32)
 set_target_properties(rtss-stub PROPERTIES
