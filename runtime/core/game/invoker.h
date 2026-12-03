@@ -112,10 +112,41 @@ namespace shellcode = invoker;
 
 namespace invoker::natives
 {
-	constexpr uintptr_t RVA_GET_NATIVE_HANDLER = 0x5E0A0;
-	constexpr uintptr_t RVA_NATIVE_HANDLER_VEC = 0x10BD58;
+	// b3889 / client artifact 38386-38781. The DLL exports both the vector and
+	// the resolver, so setup prefers those exports and only falls back to these
+	// RVAs if a future build strips/moves the export names.
+	constexpr uintptr_t RVA_GET_NATIVE_HANDLER = 0x66B90;
+	constexpr uintptr_t RVA_NATIVE_HANDLER_VEC = 0x118ED8;
 	constexpr uintptr_t ENTRY_FN_OFFSET        = 0x18;
 	constexpr int       ANCHOR_INDEX           = 3;
+
+	inline auto find_export(uint64_t module_base, const char* needle) -> uint64_t
+	{
+		if (!module_base || !needle || !needle[0]) return 0;
+
+		const auto* base = reinterpret_cast<const uint8_t*>(module_base);
+		const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+		if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+
+		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+		if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+
+		const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+		if (!dir.VirtualAddress || !dir.Size) return 0;
+
+		const auto* exp = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + dir.VirtualAddress);
+		const auto* names = reinterpret_cast<const DWORD*>(base + exp->AddressOfNames);
+		const auto* ordinals = reinterpret_cast<const WORD*>(base + exp->AddressOfNameOrdinals);
+		const auto* functions = reinterpret_cast<const DWORD*>(base + exp->AddressOfFunctions);
+
+		for (DWORD i = 0; i < exp->NumberOfNames; ++i)
+		{
+			const char* name = reinterpret_cast<const char*>(base + names[i]);
+			if (strstr(name, needle))
+				return module_base + functions[ordinals[i]];
+		}
+		return 0;
+	}
 
 	constexpr uintptr_t Q_READY     = 0x00;
 	constexpr uintptr_t Q_DONE      = 0x01;
@@ -195,8 +226,16 @@ namespace invoker::natives
 			(unsigned long long)core.base, core.path);
 		if (!core.base) return false;
 
-		uint64_t native_fn     = core.base + RVA_GET_NATIVE_HANDLER;
-		uint64_t native_table  = core.base + RVA_NATIVE_HANDLER_VEC;
+		uint64_t native_fn    = find_export(core.base, "FromHash@ScriptNativeHandler");
+		uint64_t native_table = find_export(core.base, "s_cachedNativesArray@ScriptNativeHandler");
+		if (!native_fn)
+			native_fn = core.base + RVA_GET_NATIVE_HANDLER;
+		if (!native_table)
+			native_table = core.base + RVA_NATIVE_HANDLER_VEC;
+
+		DEV_LOG("invoker::natives::setup: resolver=%llx table=%llx source=%s",
+			(unsigned long long)native_fn, (unsigned long long)native_table,
+			(native_fn == core.base + RVA_GET_NATIVE_HANDLER) ? "rva" : "export");
 
 		uint64_t natives_begin = memory::read<uint64_t>(native_table + 0x0);
 		uint64_t natives_end   = memory::read<uint64_t>(native_table + 0x8);
