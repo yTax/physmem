@@ -433,6 +433,13 @@ extern "C" __declspec(dllexport) int __cdecl DllUnregister(unsigned long ms)
 	return 1;
 }
 
+extern "C" __declspec(dllexport) int __cdecl DllProbe()
+{
+	if (!import::hider::setup_hider()) return 0;
+	import::call::sleep(0);
+	return import::call::get_current_process_id() != 0 ? 1 : 0;
+}
+
 extern "C" __declspec(dllexport) int __cdecl DllLoad()
 {
 	void* p = malloc(64);
