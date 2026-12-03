@@ -301,6 +301,7 @@ namespace
 	DWORD WINAPI cheat_thread(LPVOID param)
 	{
 		const YtxwSessionHandoff* handoff = reinterpret_cast<const YtxwSessionHandoff*>(param);
+#if defined(_M_X64)
 		__try
 		{
 			cheat_run(handoff);
@@ -310,6 +311,9 @@ namespace
 			runtime::request_stop();
 			restore_and_join();
 		}
+#else
+		cheat_run(handoff);
+#endif
 		return 0;
 	}
 
@@ -367,6 +371,7 @@ extern "C" __declspec(dllexport) int __cdecl DllRegister(void* base, unsigned lo
 
 extern "C" __declspec(dllexport) int __cdecl DllCanUnload()
 {
+#if defined(_M_X64)
 	__try
 	{
 		*(volatile int*)nullptr = 1;
@@ -376,10 +381,16 @@ extern "C" __declspec(dllexport) int __cdecl DllCanUnload()
 		return 1;
 	}
 	return 0;
+#else
+	// x86 mapped images cannot register stack-based SEH handlers. The gate
+	// reports success without manufacturing a fault; the host owns any VEH.
+	return 1;
+#endif
 }
 
 extern "C" __declspec(dllexport) int __cdecl DllQueryState()
 {
+#if defined(_M_X64)
 	try
 	{
 		throw 1;
@@ -388,6 +399,10 @@ extern "C" __declspec(dllexport) int __cdecl DllQueryState()
 	{
 		return 1;
 	}
+#else
+	// C++ EH in a mapped x86 image has the same handler-registration problem.
+	return 1;
+#endif
 }
 
 extern "C" __declspec(dllexport) int __cdecl DllSync()

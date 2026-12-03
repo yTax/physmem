@@ -381,16 +381,28 @@ namespace reinject
 		invoker::natives::setup();
 	}
 
+	// x86 manual-mapped images cannot use stack-based SEH: the loader
+	// validates handlers against loaded-module tables and rejects frames in
+	// the mapped image. The x64 build keeps the SEH safety net; x86 relies on
+	// the status-returning NtReadVirtualMemory/NtWriteVirtualMemory paths.
 	inline auto reset_feature_state_seh() -> void
 	{
+#if defined(_M_X64)
 		__try { reset_feature_state(); }
 		__except (EXCEPTION_EXECUTE_HANDLER) { }
+#else
+		reset_feature_state();
+#endif
 	}
 
 	inline auto attach_seh() -> void
 	{
+#if defined(_M_X64)
 		__try { attach(); }
 		__except (EXCEPTION_EXECUTE_HANDLER) { }
+#else
+		attach();
+#endif
 	}
 
 	inline auto supervisor() -> void

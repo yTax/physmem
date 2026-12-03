@@ -9,6 +9,14 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 add_compile_options(/GS /Zc:threadSafeInit- /permissive- /nologo)
 add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+
+# A manually mapped x86 image cannot register stack-based SEH handlers. Keep
+# C++ EH out of the 32-bit targets so STL allocation failures do not raise an
+# exception that the x86 dispatcher will reject.
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/EHs-c->")
+  add_compile_definitions(_HAS_EXCEPTIONS=0)
+endif()
 add_link_options("$<$<CONFIG:Release>:/DEBUG:NONE>")
 
 option(YTXW_AMICE_GATE "Link Clang 20 + amice gate objects" OFF)

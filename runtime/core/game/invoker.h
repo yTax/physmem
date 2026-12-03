@@ -120,30 +120,60 @@ namespace invoker::natives
 	constexpr uintptr_t ENTRY_FN_OFFSET        = 0x18;
 	constexpr int       ANCHOR_INDEX           = 3;
 
+	// The game module is always a 64-bit image, including the eventual
+	// 32-bit RTSS build. Parse IMAGE_NT_HEADERS64 through remote reads; a
+	// local cast of module_base dereferences an address that is not mapped
+	// in the host process (the old SEH fallback only hid the fault).
 	inline auto find_export(uint64_t module_base, const char* needle) -> uint64_t
 	{
 		if (!module_base || !needle || !needle[0]) return 0;
 
-		const auto* base = reinterpret_cast<const uint8_t*>(module_base);
-		const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-		if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+		const IMAGE_DOS_HEADER dos = memory::read<IMAGE_DOS_HEADER>(module_base);
+		if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0 ||
+			dos.e_lfanew > 0x100000)
+			return 0;
 
-		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-		if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+		const uint64_t nt_base = module_base + (uint32_t)dos.e_lfanew;
+		const IMAGE_NT_HEADERS64 nt = memory::read<IMAGE_NT_HEADERS64>(nt_base);
+		if (nt.Signature != IMAGE_NT_SIGNATURE ||
+			nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+			nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+			return 0;
 
-		const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-		if (!dir.VirtualAddress || !dir.Size) return 0;
+		const IMAGE_DATA_DIRECTORY& dir =
+			nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
 
-		const auto* exp = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + dir.VirtualAddress);
-		const auto* names = reinterpret_cast<const DWORD*>(base + exp->AddressOfNames);
-		const auto* ordinals = reinterpret_cast<const WORD*>(base + exp->AddressOfNameOrdinals);
-		const auto* functions = reinterpret_cast<const DWORD*>(base + exp->AddressOfFunctions);
+		if (!dir.VirtualAddress || dir.Size < sizeof(IMAGE_EXPORT_DIRECTORY))
+			return 0;
 
-		for (DWORD i = 0; i < exp->NumberOfNames; ++i)
+		const uint64_t exp_base = module_base + dir.VirtualAddress;
+		const IMAGE_EXPORT_DIRECTORY exp =
+			memory::read<IMAGE_EXPORT_DIRECTORY>(exp_base);
+		if (!exp.NumberOfNames || exp.NumberOfNames > 65536 ||
+			!exp.AddressOfNames || !exp.AddressOfNameOrdinals ||
+			!exp.AddressOfFunctions)
+			return 0;
+
+		for (DWORD i = 0; i < exp.NumberOfNames; ++i)
 		{
-			const char* name = reinterpret_cast<const char*>(base + names[i]);
-			if (strstr(name, needle))
-				return module_base + functions[ordinals[i]];
+			const DWORD name_rva = memory::read<DWORD>(
+				module_base + exp.AddressOfNames + i * sizeof(DWORD));
+			if (!name_rva) continue;
+
+			const std::string name = memory::read_string(
+				module_base + name_rva, 512);
+			if (name.empty() || name.find(needle) == std::string::npos)
+				continue;
+
+			const WORD ordinal = memory::read<WORD>(
+				module_base + exp.AddressOfNameOrdinals + i * sizeof(WORD));
+			if (ordinal >= exp.NumberOfFunctions) continue;
+
+			const DWORD function_rva = memory::read<DWORD>(
+				module_base + exp.AddressOfFunctions +
+				(DWORD)ordinal * sizeof(DWORD));
+			if (!function_rva) continue;
+			return module_base + function_rva;
 		}
 		return 0;
 	}
