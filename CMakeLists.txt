@@ -71,6 +71,7 @@ target_link_libraries(ytxw_gate PUBLIC bcrypt)
 
 set(YTXW_CORE_SOURCES
   ${YTXW_DIR}/src/common/registry_string.cpp
+  ${YTXW_DIR}/src/common/wow64_gate.cpp
   ${YTXW_DIR}/src/crypto/bcrypt_primitives.cpp
   ${YTXW_DIR}/src/crypto/cng_device_key.cpp
   ${YTXW_DIR}/src/crypto/dpapi_blob.cpp
@@ -233,6 +234,14 @@ target_link_libraries(rtss_map_smoke PRIVATE ytxw_core)
 set_target_properties(rtss_map_smoke PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools"
   RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tools")
+
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+  add_executable(wow64_gate_test tests/wow64_gate_test.cpp)
+  target_link_libraries(wow64_gate_test PRIVATE ytxw_core)
+  set_target_properties(wow64_gate_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tools")
+endif()
 
 # ---------------------------------------------------------------------------
 # Target 4: hardened runtime Stage-2 DLL.
