@@ -50,6 +50,18 @@
 #include <ytxw/seed_xor.h>
 #include <ytxw/wow64.h>
 
+// A manually mapped x86 image cannot register stack-based SEH handlers:
+// ntdll rejects any FS:[0] frame that points into MEM_PRIVATE mapped code and
+// fast-fails the host process. Keep the x64 safety nets; compile the x86
+// bodies as plain statements so no handler is ever installed.
+#if defined(_M_X64)
+#define TITAN_SEH_TRY __try
+#define TITAN_SEH_EXCEPT(expr) __except (expr)
+#else
+#define TITAN_SEH_TRY if (true)
+#define TITAN_SEH_EXCEPT(expr) else
+#endif
+
 #include <impl/security/call_stack/callstack.h>
 #include <impl/security/call_stack/lazy.h>
 

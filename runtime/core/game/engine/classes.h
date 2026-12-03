@@ -391,8 +391,6 @@ namespace game
 			const uint64_t aux_array    = arrays[1];
 			if (!entity_array || !aux_array) return 0;
 
-			const uint64_t self = self;
-
 			static std::atomic<uint64_t> cached_self { 0 };
 			static std::atomic<int>      cached_idx  { -1 };
 
@@ -1147,7 +1145,7 @@ namespace game
 			std::vector<uint64_t> raw((size_t)max * 2, 0);
 
 			SIZE_T got = 0;
-			import::call::nt_read_virtual_memory(memory::def::process_handle, (uintptr_t)self, raw.data(), max * 0x10, &got);
+			import::call::nt_read_virtual_memory(memory::def::process_handle, self, raw.data(), max * 0x10, &got);
 
 			uint32_t got_entries = (uint32_t)(got / 0x10);
 			if (got_entries > max) got_entries = max;
@@ -1176,7 +1174,7 @@ namespace game
 			std::vector<uint64_t> raw((size_t)max * 2, 0);
 
 			SIZE_T got = 0;
-			import::call::nt_read_virtual_memory(memory::def::process_handle, (uintptr_t)self, raw.data(), max * 0x10, &got);
+			import::call::nt_read_virtual_memory(memory::def::process_handle, self, raw.data(), max * 0x10, &got);
 
 			uint32_t got_entries = (uint32_t)(got / 0x10);
 			if (got_entries > max) got_entries = max;

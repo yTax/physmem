@@ -59,12 +59,29 @@ namespace overlay
 					alignas(8) BYTE buf[4096];
 					if (GetRawInputData((HRAWINPUT)lparam, RID_INPUT, buf, &size, sizeof(RAWINPUTHEADER)) == size)
 					{
-						RAWINPUT* ri = (RAWINPUT*)buf;
-						if (ri->header.dwType == RIM_TYPEMOUSE && (ri->data.mouse.usButtonFlags & RI_MOUSE_WHEEL))
+						// The buffer normally follows the calling process ABI
+						// (16-byte header in RTSS.exe). Some WOW64 paths hand
+						// back a 64-bit record; derive the union offset from
+						// dwSize instead of assuming one layout.
+						DWORD raw_type = 0, raw_size = 0;
+						memcpy(&raw_type, buf, sizeof(raw_type));
+						memcpy(&raw_size, buf + sizeof(raw_type), sizeof(raw_size));
+						const size_t compiled_off = sizeof(RAWINPUTHEADER);
+						const size_t union_off = raw_size == compiled_off + sizeof(RAWMOUSE)
+							? compiled_off
+							: (raw_size == 24 + sizeof(RAWMOUSE) ? 24 : compiled_off);
+						if (raw_type == RIM_TYPEMOUSE && raw_size >= union_off + sizeof(RAWMOUSE))
 						{
-							short delta = (short)ri->data.mouse.usButtonData;
-							if (overlay::utils::menu_opened)
-								ImGui_ImplWin32_WndProcHandler(globals::def::overlay_window, WM_MOUSEWHEEL, MAKEWPARAM(0, delta), 0);
+							USHORT button_flags = 0, button_data = 0;
+							const BYTE* mouse = buf + union_off;
+							memcpy(&button_flags, mouse + offsetof(RAWMOUSE, ulButtons), sizeof(button_flags));
+							memcpy(&button_data, mouse + offsetof(RAWMOUSE, ulButtons) + sizeof(button_flags), sizeof(button_data));
+							if (button_flags & RI_MOUSE_WHEEL)
+							{
+								const short delta = (short)button_data;
+								if (overlay::utils::menu_opened)
+									ImGui_ImplWin32_WndProcHandler(globals::def::overlay_window, WM_MOUSEWHEEL, MAKEWPARAM(0, delta), 0);
+							}
 						}
 					}
 				}
@@ -909,7 +926,7 @@ namespace overlay
 				}
 			}
 
-			__try
+			TITAN_SEH_TRY
 			{
 				overlay::sync_window();
 				cfg->init_config();
@@ -1061,7 +1078,7 @@ namespace overlay
 				{
 					overlay::handle_input();
 
-#define OVERLAY_GUARD(call) __try { call; } __except (EXCEPTION_EXECUTE_HANDLER) { ImGui::ErrorCheckEndFrameRecover(nullptr); }
+#define OVERLAY_GUARD(call) TITAN_SEH_TRY { call; } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { ImGui::ErrorCheckEndFrameRecover(nullptr); }
 
 					OVERLAY_GUARD(features::visuals::players::impl::render());
 					OVERLAY_GUARD(features::visuals::vehicles::impl::render());
@@ -1159,7 +1176,7 @@ namespace overlay
 
 					ImGui_ImplDX11_RenderDrawData(dd);
 
-					__try
+					TITAN_SEH_TRY
 					{
 						const HRESULT present_hr = overlay::context::swap_chain->Present(0, 0);
 						if (!first_present_logged && SUCCEEDED(present_hr))
@@ -1168,12 +1185,12 @@ namespace overlay
 							DEV_LOG("overlay: first frame presented");
 						}
 					}
-					__except (EXCEPTION_EXECUTE_HANDLER) { }
+					TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { }
 				}
 				last_had_content = has_content;
 				idle_prev_frame  = !has_content;
 			}
-			__except (EXCEPTION_EXECUTE_HANDLER)
+			TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
 			{
 
 			}

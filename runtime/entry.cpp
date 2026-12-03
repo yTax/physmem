@@ -221,6 +221,7 @@ namespace
 		}
 		SecureZeroMemory(&g_handoff, sizeof(g_handoff));
 		g_all_stopped.store(true, std::memory_order_release);
+		ytxw::wow64::shutdown();
 		return true;
 	}
 

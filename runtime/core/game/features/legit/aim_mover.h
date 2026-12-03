@@ -648,8 +648,8 @@ namespace features::legit::aim_mover
 
 	inline auto tick() -> void
 	{
-		__try { tick_impl(); }
-		__except (EXCEPTION_EXECUTE_HANDLER) { }
+		TITAN_SEH_TRY { tick_impl(); }
+		TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { }
 	}
 
 }

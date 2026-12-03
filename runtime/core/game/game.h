@@ -2,7 +2,11 @@
 
 namespace game::threads
 {
+#if defined(_M_X64)
 #define SAFE_TICK(fn) __try { fn(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+#else
+#define SAFE_TICK(fn) fn()
+#endif
 
 	inline std::vector<HANDLE> handles;
 	inline std::mutex         handles_mtx;

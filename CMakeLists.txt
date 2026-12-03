@@ -16,6 +16,8 @@ add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)
   add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/EHs-c->")
   add_compile_definitions(_HAS_EXCEPTIONS=0)
+  # Manual-mapped x86 images cannot use SafeSEH; no handler table is emitted.
+  add_link_options(/SAFESEH:NO)
 endif()
 add_link_options("$<$<CONFIG:Release>:/DEBUG:NONE>")
 

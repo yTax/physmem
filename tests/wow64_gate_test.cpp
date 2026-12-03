@@ -46,6 +46,21 @@ int main() {
         return 1;
     }
 
+    // Pseudo-handle self I/O must work without OpenProcess(self), otherwise a
+    // mapped runtime leaks one handle per F9/F10 cycle.
+    volatile uint32_t self_marker = 0x5A17C0DEu;
+    uint32_t self_readback = 0;
+    size_t self_got = 0;
+    if (!check(ytxw::wow64::read(
+                   GetCurrentProcess(),
+                   (uint64_t)(uintptr_t)&self_marker, &self_readback,
+                   sizeof(self_readback), &self_got) &&
+                   self_got == sizeof(self_readback) &&
+                   self_readback == 0x5A17C0DEu,
+               "read self via pseudo-handle")) {
+        return 1;
+    }
+
     wchar_t command[] =
         L"C:\\Windows\\Sysnative\\cmd.exe /c timeout /t 30 >nul";
     STARTUPINFOW startup{};

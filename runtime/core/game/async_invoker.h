@@ -26,7 +26,7 @@ namespace async_invoker
 		inline auto exec_job(const job_t& j) -> void
 		{
 			if (runtime::should_stop()) return;
-			__try
+			TITAN_SEH_TRY
 			{
 				if (j.k == kind::do_call)
 				{
@@ -42,7 +42,7 @@ namespace async_invoker
 					invoker::natives::invoke_raw(j.target, j.args, j.n, 200);
 				}
 			}
-			__except (EXCEPTION_EXECUTE_HANDLER) { }
+			TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { }
 		}
 
 		inline auto run() -> void

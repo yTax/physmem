@@ -9,35 +9,35 @@ namespace game::cleanup
 
 	inline auto restore_all() -> void
 	{
-		__try { features::legit::silent_aim::hook::uninstall(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-		__try { features::legit::silent_aim::aim_spoof::shutdown(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-		__try { features::visuals::occlusion::shutdown(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::legit::silent_aim::hook::uninstall(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::legit::silent_aim::aim_spoof::shutdown(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::visuals::occlusion::shutdown(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 
-		__try { features::exploits::net_blender::shutdown();    } __except (EXCEPTION_EXECUTE_HANDLER) {}
-		__try { features::exploits::anti_hs::shutdown();  } __except (EXCEPTION_EXECUTE_HANDLER) {}
-		__try { features::exploits::fake_lag::shutdown();       } __except (EXCEPTION_EXECUTE_HANDLER) {}
-		__try { features::exploits::godmode::shutdown(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-		__try { features::exploits::friend_protect::restore_all(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-		__try { features::exploits::invisible::restore();       } __except (EXCEPTION_EXECUTE_HANDLER) {}
-		__try { features::exploits::desync::restore();          } __except (EXCEPTION_EXECUTE_HANDLER) {}
-		__try { features::exploits::no_collision::restore();    } __except (EXCEPTION_EXECUTE_HANDLER) {}
-		__try { features::exploits::infinite_combat_roll::restore(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::exploits::net_blender::shutdown();    } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::exploits::anti_hs::shutdown();  } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::exploits::fake_lag::shutdown();       } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::exploits::godmode::shutdown(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::exploits::friend_protect::restore_all(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::exploits::invisible::restore();       } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::exploits::desync::restore();          } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::exploits::no_collision::restore();    } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::exploits::infinite_combat_roll::restore(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 
-		__try { features::exploits::weapon::restore_all_safe(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-		__try { features::exploits::weapon::apply_weapon_size_off(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-		__try { features::exploits::no_recoil_bypass::restore(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::exploits::weapon::restore_all_safe(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::exploits::weapon::apply_weapon_size_off(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { features::exploits::no_recoil_bypass::restore(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 
-		__try { stream_proof::cleanup(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { stream_proof::cleanup(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 
-		__try { async_invoker::stop(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { async_invoker::stop(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 
-		__try { invoker::natives::cleanup(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { invoker::natives::cleanup(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 
 		// Every remote cave/patch is gone before the process handle closes:
 		// deferred CreateRemoteThread caves are joined or forced down here.
-		__try { inject::deferred_free::flush_all(700); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_TRY { inject::deferred_free::flush_all(700); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 
-		__try
+		TITAN_SEH_TRY
 		{
 			HANDLE h = memory::def::process_handle;
 			memory::def::process_handle = nullptr;
@@ -47,20 +47,20 @@ namespace game::cleanup
 			memory::def::module_size = 0;
 			if (h) CloseHandle(h);
 		}
-		__except (EXCEPTION_EXECUTE_HANDLER) {}
+		TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 	}
 
 	inline auto hide_overlay_windows() -> void
 	{
 		if (HWND h = globals::def::overlay_window)
 		{
-			__try
+			TITAN_SEH_TRY
 			{
 				SetWindowLongPtrA(h, GWL_EXSTYLE,
 					GetWindowLongPtrA(h, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
 				ShowWindow(h, SW_HIDE);
 			}
-			__except (EXCEPTION_EXECUTE_HANDLER) {}
+			TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 		}
 	}
 
