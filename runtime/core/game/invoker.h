@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 namespace invoker
 {
@@ -72,8 +72,12 @@ namespace invoker
 				return 0;
 			}
 
-			HANDLE th = import::call::create_remote_thread(memory::def::process_handle, nullptr, 0, (LPTHREAD_START_ROUTINE)cave, nullptr, 0, nullptr);
-			if (!th) { inject::shellcode::free_remote(cave); return 0; }
+			HANDLE th = nullptr;
+			if (!ytxw::wow64::create_thread(memory::def::process_handle, cave, 0, &th))
+			{
+				inject::shellcode::free_remote(cave);
+				return 0;
+			}
 
 			DWORD wait = import::call::wait_for_single_object(th, 5000);
 			DWORD ret = 0;
@@ -499,7 +503,7 @@ namespace hook
 		std::lock_guard g(mtx);
 		if (saved.count(func)) return true;
 		std::array<uint8_t, 16> buf {};
-		if (import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)func, buf.data(), 16, nullptr) != 0) return false;
+		if (import::call::nt_read_virtual_memory(memory::def::process_handle, func, buf.data(), 16, nullptr) != 0) return false;
 		saved[func] = buf;
 		return true;
 	}

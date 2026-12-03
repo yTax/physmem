@@ -10,7 +10,7 @@ namespace game::vis
 			uint64_t stamp_ms;
 		};
 
-		inline std::unordered_map<c_ped*, entry> cache;
+		inline std::unordered_map<remote_ptr<c_ped>, entry> cache;
 		inline std::mutex mtx;
 
 		static constexpr uint64_t TTL_MS      = 33;
@@ -27,7 +27,7 @@ namespace game::vis
 		return v;
 	}
 
-	inline auto stable(c_ped* ped, int min_pixels = 100) -> bool
+	inline auto stable(remote_ptr<c_ped> ped, int min_pixels = 100) -> bool
 	{
 		if (!ped) return false;
 
@@ -41,7 +41,7 @@ namespace game::vis
 		}
 
 		int need = min_pixels;
-		if (auto* lp = game::entities::local_player(); lp && lp != ped)
+		if (auto lp = game::entities::local_player(); lp && lp != ped)
 		{
 			const auto a = lp->coordinates();
 			const auto b = ped->coordinates();
@@ -59,7 +59,7 @@ namespace game::vis
 
 			if (impl::cache.size() > impl::MAX_ENTRIES)
 			{
-				c_ped*   oldest_ped   = nullptr;
+				remote_ptr<c_ped>   oldest_ped   = nullptr;
 				uint64_t oldest_stamp = UINT64_MAX;
 
 				for (auto it = impl::cache.begin(); it != impl::cache.end(); )

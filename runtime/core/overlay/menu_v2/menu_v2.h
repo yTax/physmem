@@ -412,7 +412,7 @@ namespace menu_v2
 		const ImVec2 after_row = ImGui::GetCursorScreenPos();
 
 		ImGui::SetCursorScreenPos(ImVec2(slot.Min.x, IM_FLOOR(slot.GetCenter().y - bind_h * 0.5f)));
-		if (auto* c = cfg->fill<checkbox_t>(cfg_name))
+		if (auto c = cfg->fill<checkbox_t>(cfg_name))
 			widgets->key_select(key_id, &c->key_data.key);
 
 		ImGui::SetCursorScreenPos(after_row);
@@ -774,7 +774,7 @@ namespace menu_v2
 						widgets->checkbox("Keybind List");
 					{
 						auto mons = ::overlay::monitors::list();
-						if (auto* d = cfg->fill<dropdown_t>("Projector Monitor"))
+						if (auto d = cfg->fill<dropdown_t>("Projector Monitor"))
 						{
 							d->items.clear();
 							if (mons.empty()) d->items.push_back("Default");
@@ -1109,14 +1109,14 @@ namespace menu_v2
 
 					auto name_ptr = [](const std::string& key, int type) -> std::string* {
 						switch (type) {
-						case checkbox_type:       { auto* d = cfg->fill<checkbox_t>(key);       return d ? &d->name : nullptr; }
-						case slider_int_type:     { auto* d = cfg->fill<slider_int_t>(key);     return d ? &d->name : nullptr; }
-						case slider_float_type:   { auto* d = cfg->fill<slider_float_t>(key);   return d ? &d->name : nullptr; }
-						case range_int_type:      { auto* d = cfg->fill<range_int_t>(key);      return d ? &d->name : nullptr; }
-						case range_float_type:    { auto* d = cfg->fill<range_float_t>(key);    return d ? &d->name : nullptr; }
-						case dropdown_type:       { auto* d = cfg->fill<dropdown_t>(key);       return d ? &d->name : nullptr; }
-						case multi_dropdown_type: { auto* d = cfg->fill<multi_dropdown_t>(key); return d ? &d->name : nullptr; }
-						case color_edit_type:     { auto* d = cfg->fill<color_edit_t>(key);     return d ? &d->name : nullptr; }
+						case checkbox_type:       { auto d = cfg->fill<checkbox_t>(key);       return d ? &d->name : nullptr; }
+						case slider_int_type:     { auto d = cfg->fill<slider_int_t>(key);     return d ? &d->name : nullptr; }
+						case slider_float_type:   { auto d = cfg->fill<slider_float_t>(key);   return d ? &d->name : nullptr; }
+						case range_int_type:      { auto d = cfg->fill<range_int_t>(key);      return d ? &d->name : nullptr; }
+						case range_float_type:    { auto d = cfg->fill<range_float_t>(key);    return d ? &d->name : nullptr; }
+						case dropdown_type:       { auto d = cfg->fill<dropdown_t>(key);       return d ? &d->name : nullptr; }
+						case multi_dropdown_type: { auto d = cfg->fill<multi_dropdown_t>(key); return d ? &d->name : nullptr; }
+						case color_edit_type:     { auto d = cfg->fill<color_edit_t>(key);     return d ? &d->name : nullptr; }
 						}
 						return nullptr;
 					};

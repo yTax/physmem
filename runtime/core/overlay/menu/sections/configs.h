@@ -282,7 +282,7 @@ namespace sections
 			{
 				std::string err;
 				auto idx = peek_index();
-				auto* e = find_by_name(idx, name);
+				auto e = find_by_name(idx, name);
 				if (e)
 				{
 					if (!e->body.empty())
@@ -329,7 +329,7 @@ namespace sections
 				if (name.empty()) return false;
 				cloud_configs::Entry in;
 				auto idx = peek_index();
-				auto* existing = find_by_name(idx, name);
+				auto existing = find_by_name(idx, name);
 				std::string save_title = name;
 				bool created = existing == nullptr || existing->marketplace;
 				if (existing && existing->marketplace)
@@ -376,7 +376,7 @@ namespace sections
 			inline auto sync_config(const std::string& name) -> bool
 			{
 				auto idx = peek_index();
-				auto* e = find_by_name(idx, name);
+				auto e = find_by_name(idx, name);
 				if (!e || !e->marketplace || e->id.empty()) return false;
 				const std::string id = e->id;
 				return post_mutation([id]()
@@ -411,7 +411,7 @@ namespace sections
 			inline auto delete_config(const std::string& name) -> bool
 			{
 				auto idx = peek_index();
-				auto* e = find_by_name(idx, name);
+				auto e = find_by_name(idx, name);
 				if (!e) return false;
 				const std::string id = e->id;
 				{
@@ -437,7 +437,7 @@ namespace sections
 			{
 				if (new_name.empty() || old_name == new_name) return false;
 				auto idx = peek_index();
-				auto* e = find_by_name(idx, old_name);
+				auto e = find_by_name(idx, old_name);
 				if (!e || e->marketplace || find_by_name(idx, new_name)) return false;
 				const std::string id = e->id;
 				const bool autoload = e->autoload;
@@ -464,7 +464,7 @@ namespace sections
 			inline auto set_favorite(const std::string& name, bool fav) -> bool
 			{
 				auto idx = peek_index();
-				auto* e = find_by_name(idx, name);
+				auto e = find_by_name(idx, name);
 				if (!e || e->marketplace) return false;
 				const std::string id = e->id;
 				const std::string title = e->name;
@@ -491,7 +491,7 @@ namespace sections
 			inline auto set_autoload(const std::string& name, bool on) -> bool
 			{
 				auto idx = peek_index();
-				auto* e = find_by_name(idx, name);
+				auto e = find_by_name(idx, name);
 				if (!e || e->marketplace) return false;
 				const std::string id = e->id;
 				const std::string title = e->name;
@@ -575,7 +575,7 @@ namespace sections
 			inline auto export_to_clipboard(const std::string& name) -> bool
 			{
 				auto idx = peek_index();
-				auto* e = find_by_name(idx, name);
+				auto e = find_by_name(idx, name);
 				if (!e) return false;
 				if (!e->share_code.empty()) return clipboard_set(e->share_code);
 				cloud_configs::Entry ce;
@@ -694,7 +694,7 @@ namespace sections
 				const bool hovered = ImGui::IsItemHovered();
 				const bool held    = ImGui::IsItemActive();
 				const bool clicked = ImGui::IsItemClicked();
-				auto* a = gui->anim_container<btn_anim_t>(ImGui::GetItemID());
+				auto a = gui->anim_container<btn_anim_t>(ImGui::GetItemID());
 				ImGui::PopID();
 
 				gui->easing(a->hover, hovered ? 1.f : 0.f, 10.f, static_easing);
@@ -792,7 +792,7 @@ namespace sections
 				for (auto it = row_hover.begin(); it != row_hover.end(); )
 				{
 					bool alive = false;
-					for (const auto* e : rows) if (e->name == it->first) { alive = true; break; }
+					for (const auto e : rows) if (e->name == it->first) { alive = true; break; }
 					it = alive ? std::next(it) : row_hover.erase(it);
 				}
 

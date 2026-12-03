@@ -10,7 +10,7 @@ namespace features::friend_helper
 	};
 
 	inline std::mutex                                     burst_mtx;
-	inline std::vector<std::pair<game::c_ped*, uint64_t>> recent;
+	inline std::vector<std::pair<game::remote_ptr<game::c_ped>, uint64_t>> recent;
 
 	inline std::string last_action;
 	inline uint64_t    last_action_ms = 0;
@@ -30,7 +30,7 @@ namespace features::friend_helper
 		out_ms = last_action_ms;
 	}
 
-	inline auto add_ped(game::c_ped* p, add_result_t& r) -> void
+	inline auto add_ped(game::remote_ptr<game::c_ped> p, add_result_t& r) -> void
 	{
 		if (!p) { r.skipped++; return; }
 		if (p->is_npc_by_type()) { r.skipped++; return; }
@@ -51,22 +51,22 @@ namespace features::friend_helper
 
 	inline auto toggle_by_aim() -> void
 	{
-		auto* local = game::entities::local_player();
+		auto local = game::entities::local_player();
 		if (!local) { set_status("No local player"); return; }
 
-		game::c_ped* target = nullptr;
+		game::remote_ptr<game::c_ped> target = nullptr;
 
 		uint64_t addr = game::offsets::funcs::player_aiming_at;
 		if (addr)
 		{
 			uint64_t p = memory::read<uint64_t>(addr);
-			if (game::is_valid_ptr(p)) target = (game::c_ped*)p;
+			if (game::is_valid_ptr(p)) target = (game::remote_ptr<game::c_ped>)p;
 		}
 
 		if (!target)
 		{
 			uint64_t p = features::legit::aim_mover::shared_target_ped.load(std::memory_order_relaxed);
-			if (game::is_valid_ptr(p)) target = (game::c_ped*)p;
+			if (game::is_valid_ptr(p)) target = (game::remote_ptr<game::c_ped>)p;
 		}
 
 		if (!target)
@@ -75,7 +75,7 @@ namespace features::friend_helper
 			ImVec2 center{ io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f };
 
 			float best_score = 60.f * 60.f;
-			for (auto* p : game::entities::peds())
+			for (auto p : game::entities::peds())
 			{
 				if (!p || p == local) continue;
 				if (p->is_npc_by_type()) continue;
@@ -136,7 +136,7 @@ namespace features::friend_helper
 
 	inline auto add_by_proximity() -> void
 	{
-		auto* local = game::entities::local_player();
+		auto local = game::entities::local_player();
 		if (!local) { set_status("No local player"); return; }
 
 		float radius = settings::friend_helper::radius();
@@ -144,7 +144,7 @@ namespace features::friend_helper
 		auto  lp_pos = local->coordinates();
 
 		add_result_t r;
-		for (auto* p : game::entities::peds())
+		for (auto p : game::entities::peds())
 		{
 			if (!p || p == local) continue;
 			if (p->is_npc_by_type()) continue;
@@ -174,14 +174,14 @@ namespace features::friend_helper
 
 		struct target_t
 		{
-			game::c_ped* ped;
+			game::remote_ptr<game::c_ped> ped;
 			game::vec3   pos;
 			std::string  name;
 			bool         is_friend;
 		};
 
 		inline std::vector<target_t>                      targets;
-		inline std::unordered_map<game::c_ped*, uint64_t> since;
+		inline std::unordered_map<game::remote_ptr<game::c_ped>, uint64_t> since;
 		inline uint64_t                                   scan_ms = 0;
 
 		inline auto col(const ImVec4& c, float a) -> ImU32
@@ -221,7 +221,7 @@ namespace features::friend_helper
 			dl->AddLine(ImVec2(c.x, c.y - s * 0.4f), ImVec2(c.x, c.y + s * 0.4f), color, th);
 		}
 
-		inline auto scan(game::c_ped* local, const game::vec3& lp, float radius) -> void
+		inline auto scan(game::remote_ptr<game::c_ped> local, const game::vec3& lp, float radius) -> void
 		{
 			const uint64_t now = (uint64_t)GetTickCount64();
 			if (now - scan_ms < SCAN_MS) return;
@@ -229,7 +229,7 @@ namespace features::friend_helper
 
 			targets.clear();
 			const float r_sq = radius * radius;
-			for (auto* p : game::entities::peds())
+			for (auto p : game::entities::peds())
 			{
 				if (!p || p == local) continue;
 
@@ -259,7 +259,7 @@ namespace features::friend_helper
 	{
 		if (!settings::friend_helper::show_circle()) return;
 
-		auto* local = game::entities::local_player();
+		auto local = game::entities::local_player();
 		if (!local) return;
 
 		const float      radius = settings::friend_helper::radius();
@@ -302,7 +302,7 @@ namespace features::friend_helper
 		ImFont*     fnt = overlay::esp_font::get(13.f);
 		ImDrawList* fg  = ImGui::GetForegroundDrawList();
 
-		std::vector<std::pair<game::c_ped*, uint64_t>> bursts;
+		std::vector<std::pair<game::remote_ptr<game::c_ped>, uint64_t>> bursts;
 		{
 			std::lock_guard<std::mutex> lk(burst_mtx);
 			for (auto it = recent.begin(); it != recent.end();)

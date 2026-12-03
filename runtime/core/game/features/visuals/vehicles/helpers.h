@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 namespace features
 {
@@ -156,7 +156,7 @@ namespace features
 					const ImVec2 p(floorf(pos.x), floorf(pos.y));
 					const ImU32  shadow = IM_COL32(0, 0, 0, 200);
 
-					auto* dl = ImGui::GetBackgroundDrawList();
+					auto dl = ImGui::GetBackgroundDrawList();
 					dl->AddText(font, size, ImVec2(p.x + 1.f, p.y), shadow, glyph);
 					dl->AddText(font, size, ImVec2(p.x - 1.f, p.y), shadow, glyph);
 					dl->AddText(font, size, ImVec2(p.x, p.y + 1.f), shadow, glyph);
@@ -193,7 +193,7 @@ namespace features
 					const ImU32 shadow    = IM_COL32(0, 0, 0, (int)(color[3] * 200.f));
 					const ImU32 bright    = overlay::ft_im(color);
 
-					auto* dl = ImGui::GetBackgroundDrawList();
+					auto dl = ImGui::GetBackgroundDrawList();
 
 					for (int i = 0; i < wheels::connection_count; i++)
 					{
@@ -245,7 +245,7 @@ namespace features
 					const ImU32 shadow = IM_COL32(0, 0, 0, 210);
 					const bool  rings  = s.distance <= RING_RANGE;
 
-					auto* dl = ImGui::GetBackgroundDrawList();
+					auto dl = ImGui::GetBackgroundDrawList();
 
 					for (int w = 0; w < wheels::WHEEL_COUNT; w++)
 					{
@@ -313,7 +313,7 @@ namespace features
 						const ImU32 shadow = IM_COL32(0, 0, 0, 180);
 						const ImU32 bright = overlay::ft_im(color);
 
-						auto* dl = ImGui::GetBackgroundDrawList();
+						auto dl = ImGui::GetBackgroundDrawList();
 						for (int pass = 0; pass < 2; pass++)
 						{
 							for (int i = 0; i < 8; i++)
@@ -342,7 +342,7 @@ namespace features
 
 				inline auto draw_marker(const ImVec2& at, float radius, float* rgba) -> void
 				{
-					auto* dl = ImGui::GetBackgroundDrawList();
+					auto dl = ImGui::GetBackgroundDrawList();
 					dl->AddCircleFilled(at, radius + 1.5f, IM_COL32(0, 0, 0, 200), 20);
 					dl->AddCircleFilled(at, radius, overlay::ft_im(rgba), 20);
 				}
@@ -436,7 +436,7 @@ namespace features
 					const float x = floorf(l.cx - w * 0.5f);
 					const float y = floorf(take_below(l, h + 1.f) + 1.f);
 
-					auto* dl = ImGui::GetBackgroundDrawList();
+					auto dl = ImGui::GetBackgroundDrawList();
 					dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(10, 11, 16, 205), 2.f);
 					dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), ImGui::ColorConvertFloat4ToU32(ImVec4(rgba[0], rgba[1], rgba[2], rgba[3] * 0.55f)), 2.f, 0, 1.f);
 

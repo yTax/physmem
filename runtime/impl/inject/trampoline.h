@@ -42,10 +42,8 @@ namespace inject
 			if (state.installed || patch_size < 12 || patch_size > sizeof(state.saved_bytes))
 				return false;
 
-			SIZE_T read_len = 0;
-			if (import::call::nt_read_virtual_memory(memory::def::process_handle,
-				reinterpret_cast<PVOID>(target), state.saved_bytes, patch_size, &read_len) != 0
-				|| read_len != patch_size)
+			if (!ytxw::wow64::read(memory::def::process_handle, target,
+					state.saved_bytes, patch_size, nullptr))
 				return false;
 
 			state.target     = target;
@@ -130,8 +128,10 @@ namespace inject
 			if (!ok)
 				return false;
 
+#if !defined(_M_IX86)
 			FlushInstructionCache(memory::def::process_handle,
 				reinterpret_cast<LPCVOID>(target), patch_size);
+#endif
 			state.installed = true;
 			return true;
 		}
@@ -152,8 +152,10 @@ namespace inject
 
 			if (ok)
 			{
+#if !defined(_M_IX86)
 				FlushInstructionCache(memory::def::process_handle,
 					reinterpret_cast<LPCVOID>(state.target), state.patch_size);
+#endif
 				if (release)
 				{
 					// Let any game thread whose RIP is already inside the

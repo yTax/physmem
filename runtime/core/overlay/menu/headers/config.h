@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <cstdint>
 #include <unordered_map>
 #include <variant>
@@ -169,7 +169,7 @@ private:
         label_by_slug[slug] = name;
         if constexpr (std::is_same_v<T, multi_dropdown_t>)
         {
-            auto* md = std::get_if<multi_dropdown_t>(&options[name]);
+            auto md = std::get_if<multi_dropdown_t>(&options[name]);
             if (md)
             {
                 md->flags.clear();
@@ -179,7 +179,7 @@ private:
         }
         if constexpr (std::is_same_v<T, checkbox_t>)
         {
-            auto* cb = std::get_if<checkbox_t>(&options[name]);
+            auto cb = std::get_if<checkbox_t>(&options[name]);
             if (cb)
                 keybound_boxes.push_back(cb);
         }

@@ -26,7 +26,7 @@ namespace features
 					if (!settings::esp::spectators())
 						return;
 
-					auto* local = game::entities::local_player();
+					auto local = game::entities::local_player();
 					if (!local) return;
 
 					game::vec3 local_pos = local->coordinates();

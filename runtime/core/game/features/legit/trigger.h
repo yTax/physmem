@@ -30,13 +30,13 @@ namespace features::legit::trigger
 
 	struct aim_t
 	{
-		game::c_ped* ped   = nullptr;
+		game::remote_ptr<game::c_ped> ped   = nullptr;
 		bool         exact = false;
 	};
 
 	inline std::atomic<bool>  g_pressed { false };
 	inline bool               g_holding = false;
-	inline game::c_ped*       g_target  = nullptr;
+	inline game::remote_ptr<game::c_ped>       g_target  = nullptr;
 	inline steady::time_point g_acquired_at;
 	inline steady::time_point g_press_at;
 	inline steady::time_point g_release_at;
@@ -51,7 +51,7 @@ namespace features::legit::trigger
 
 	struct motion_t
 	{
-		game::c_ped*       ped  = nullptr;
+		game::remote_ptr<game::c_ped>       ped  = nullptr;
 		ImVec2             last {};
 		ImVec2             vel  {};
 		steady::time_point at   {};
@@ -124,7 +124,7 @@ namespace features::legit::trigger
 		return g_typed_is_ped;
 	}
 
-	inline auto read_aim(game::c_ped* local) -> aim_t
+	inline auto read_aim(game::remote_ptr<game::c_ped> local) -> aim_t
 	{
 		const uint32_t first  = game::offsets::ped::aim_target;
 		const uint32_t second = game::offsets::ped::aim_ragdoll;
@@ -132,7 +132,7 @@ namespace features::legit::trigger
 		uint64_t slots[4] = {};
 		if (second < first || second - first > sizeof(slots) - sizeof(uint64_t)) return {};
 
-		auto* info = local->player_info();
+		auto info = local->player_info();
 		if (!info) return {};
 
 		const size_t span = (size_t)(second - first) + sizeof(uint64_t);
@@ -142,19 +142,19 @@ namespace features::legit::trigger
 		memcpy(&ragdoll, (uint8_t*)slots + (second - first), sizeof(ragdoll));
 		const uint64_t target = slots[0];
 
-		if (game::is_valid_ptr(ragdoll) && is_ped(ragdoll)) return { (game::c_ped*)ragdoll, true };
-		if (game::is_valid_ptr(target)  && is_ped(target))  return { (game::c_ped*)target, false };
+		if (game::is_valid_ptr(ragdoll) && is_ped(ragdoll)) return { (game::remote_ptr<game::c_ped>)ragdoll, true };
+		if (game::is_valid_ptr(target)  && is_ped(target))  return { (game::remote_ptr<game::c_ped>)target, false };
 		return {};
 	}
 
-	inline auto find_snap(game::c_ped* target) -> const skel::snapshot*
+	inline auto find_snap(game::remote_ptr<game::c_ped> target) -> const skel::snapshot*
 	{
 		for (auto& s : skel::snapshots())
 			if (s.ped == target) return &s;
 		return nullptr;
 	}
 
-	inline auto local_in_vehicle(game::c_ped* local) -> bool
+	inline auto local_in_vehicle(game::remote_ptr<game::c_ped> local) -> bool
 	{
 		uint32_t dw = memory::read<uint32_t>((uint64_t)local + 0x1448);
 		return (dw & (1u << 30)) != 0;
@@ -249,7 +249,7 @@ namespace features::legit::trigger
 		return false;
 	}
 
-	inline auto update_motion(game::c_ped* ped, const proj_t& p, steady::time_point now) -> void
+	inline auto update_motion(game::remote_ptr<game::c_ped> ped, const proj_t& p, steady::time_point now) -> void
 	{
 		const ImVec2 ref = p.valid[skel::BONE_SPINE3] ? p.screen[skel::BONE_SPINE3] : p.screen[skel::BONE_HEAD];
 
@@ -281,7 +281,7 @@ namespace features::legit::trigger
 		return step * LATENCY_FRAMES;
 	}
 
-	inline auto aimbot_point(game::c_ped* ped, ImVec2& out) -> int
+	inline auto aimbot_point(game::remote_ptr<game::c_ped> ped, ImVec2& out) -> int
 	{
 		if (!settings::aimbot::enabled()) return 0;
 
@@ -294,7 +294,7 @@ namespace features::legit::trigger
 		return on ? 2 : 1;
 	}
 
-	inline auto crosshair_on_target(game::c_ped* ped, const skel::snapshot* snap, bool exact, bool head_only, steady::time_point now) -> bool
+	inline auto crosshair_on_target(game::remote_ptr<game::c_ped> ped, const skel::snapshot* snap, bool exact, bool head_only, steady::time_point now) -> bool
 	{
 		ImVec2 aim_at {};
 		const int ab = aimbot_point(ped, aim_at);
@@ -320,7 +320,7 @@ namespace features::legit::trigger
 		return point_on_bones(p, center, head_only) && point_on_bones(p, ahead, head_only);
 	}
 
-	inline auto passes_filters(game::c_ped* local, game::c_ped* target, const skel::snapshot* snap, bool exact) -> bool
+	inline auto passes_filters(game::remote_ptr<game::c_ped> local, game::remote_ptr<game::c_ped> target, const skel::snapshot* snap, bool exact) -> bool
 	{
 		if (!target || target == local) return false;
 
@@ -360,9 +360,9 @@ namespace features::legit::trigger
 		if (settings::trigger::respect_range())
 		{
 			float weapon_range = 0.f;
-			if (auto* mgr = local->weapon_manager())
-				if (auto* w = mgr->active_weapon())
-					if (auto* wi = w->weapon_info())
+			if (auto mgr = local->weapon_manager())
+				if (auto w = mgr->active_weapon())
+					if (auto wi = w->weapon_info())
 						weapon_range = wi->weapon_range();
 			if (weapon_range > 0.f && d_sq > weapon_range * weapon_range) return false;
 		}
@@ -378,7 +378,7 @@ namespace features::legit::trigger
 		return true;
 	}
 
-	inline auto refresh_weapon(game::c_ped* local, steady::time_point now) -> void
+	inline auto refresh_weapon(game::remote_ptr<game::c_ped> local, steady::time_point now) -> void
 	{
 		if (elapsed_ms(now, g_weapon_at) < WEAPON_REFRESH_MS) return;
 		g_weapon_at = now;
@@ -386,11 +386,11 @@ namespace features::legit::trigger
 		g_one_shot  = false;
 		g_shot_time = 0.f;
 
-		auto* mgr = local->weapon_manager();
+		auto mgr = local->weapon_manager();
 		if (!mgr) return;
-		auto* weapon = mgr->active_weapon();
+		auto weapon = mgr->active_weapon();
 		if (!weapon) return;
-		auto* info = weapon->weapon_info();
+		auto info = weapon->weapon_info();
 		if (!info) return;
 
 		const float shot_time = memory::read<float>((uint64_t)info + TIME_BETWEEN_SHOTS);
@@ -401,7 +401,7 @@ namespace features::legit::trigger
 		g_one_shot = (word & (1u << (FLAG_ONE_SHOT_PER_PRESS & 31u))) != 0;
 	}
 
-	inline auto crosshair_sane(game::c_ped* local) -> bool
+	inline auto crosshair_sane(game::remote_ptr<game::c_ped> local) -> bool
 	{
 		const uint64_t fpc = aim_mover::follow_ped_cam();
 		if (!fpc) return true;
@@ -419,7 +419,7 @@ namespace features::legit::trigger
 		if (overlay::utils::menu_opened)                                                                  { reset_all(now); return; }
 		if (globals::def::foreground_window.load(std::memory_order_relaxed) != globals::def::game_window) { reset_all(now); return; }
 
-		auto* local = game::entities::local_player();
+		auto local = game::entities::local_player();
 		if (!local)                                                          { reset_all(now); return; }
 		if (settings::trigger::skip_in_vehicle() && local_in_vehicle(local)) { reset_all(now); return; }
 
@@ -427,7 +427,7 @@ namespace features::legit::trigger
 
 		const bool  head_only = settings::trigger::head_only();
 		const aim_t aim       = read_aim(local);
-		const auto* snap      = aim.ped ? find_snap(aim.ped) : nullptr;
+		const auto snap      = aim.ped ? find_snap(aim.ped) : nullptr;
 
 		bool eligible = aim.ped && passes_filters(local, aim.ped, snap, aim.exact);
 		if (eligible)

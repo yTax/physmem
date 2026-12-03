@@ -49,7 +49,7 @@ namespace features::legit::prediction
 		return {};
 	}
 
-	inline auto ped_velocity(game::c_ped* ped) -> game::vec3
+	inline auto ped_velocity(game::remote_ptr<game::c_ped> ped) -> game::vec3
 	{
 		const uint64_t p = (uint64_t)ped;
 
@@ -67,7 +67,7 @@ namespace features::legit::prediction
 		return physical_velocity(p, collider);
 	}
 
-	inline auto vehicle_velocity(game::c_vehicle* veh) -> game::vec3
+	inline auto vehicle_velocity(game::remote_ptr<game::c_vehicle> veh) -> game::vec3
 	{
 		const uint64_t v = (uint64_t)veh;
 
@@ -88,16 +88,16 @@ namespace features::legit::prediction
 		return {};
 	}
 
-	inline auto target_velocity(game::c_ped* ped) -> game::vec3
+	inline auto target_velocity(game::remote_ptr<game::c_ped> ped) -> game::vec3
 	{
 		if (!ped) return {};
 		if (ped->get_ped_config_flag(CONFIG_FLAG_IN_VEHICLE))
-			if (auto* veh = ped->my_vehicle())
+			if (auto veh = ped->my_vehicle())
 				return vehicle_velocity(veh);
 		return ped_velocity(ped);
 	}
 
-	inline auto bullet_speed(game::c_cweapon* weapon, game::c_cweapon_info* info) -> float
+	inline auto bullet_speed(game::remote_ptr<game::c_cweapon> weapon, game::remote_ptr<game::c_cweapon_info> info) -> float
 	{
 		if (!weapon || !info) return 0.f;
 

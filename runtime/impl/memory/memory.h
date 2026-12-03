@@ -13,14 +13,14 @@ namespace memory
 	T read(uint64_t address)
 	{
 		T value = T{};
-		import::call::nt_read_virtual_memory(def::process_handle, reinterpret_cast<PVOID>(address), &value, sizeof(T), nullptr);
+		ytxw::wow64::read(def::process_handle, address, &value, sizeof(T), nullptr);
 		return value;
 	}
 
 	template<typename T>
 	bool write(uint64_t address, const T& value)
 	{
-		return import::call::nt_write_virtual_memory(def::process_handle, reinterpret_cast<PVOID>(address), const_cast<T*>(&value), sizeof(T), nullptr) == 0;
+		return ytxw::wow64::write(def::process_handle, address, &value, sizeof(T), nullptr);
 	}
 
 	inline auto resolve_rip(uint64_t instruction_address, size_t instruction_size = 7, size_t disp_offset = 3) -> uint64_t
@@ -32,8 +32,11 @@ namespace memory
 	{
 		std::vector<char> buffer(max_length);
 
-		if (import::call::nt_read_virtual_memory(def::process_handle, reinterpret_cast<PVOID>(address), buffer.data(), max_length, nullptr) != 0)
+		size_t got = 0;
+		ytxw::wow64::read(def::process_handle, address, buffer.data(), max_length, &got);
+		if (!got)
 			return std::string();
+		max_length = (std::min)(max_length, got);
 
 		for (size_t i = 0; i < max_length; ++i)
 		{
@@ -45,6 +48,16 @@ namespace memory
 
 	inline auto get_module_base() -> uint64_t
 	{
+		uint64_t base = 0, size = 0;
+		if (ytxw::wow64::primary_module(def::process_handle, &base, &size,
+				nullptr, 0))
+		{
+			def::module_base = base;
+			def::module_size = (size_t)size;
+			return def::module_base;
+		}
+
+		// Fallback for a 32-bit target hosted by the x86 build.
 		HANDLE snapshot = import::call::create_toolhelp32_snapshot(TH32CS_SNAPMODULE, globals::def::pid);
 		if (snapshot == INVALID_HANDLE_VALUE)
 			return 0;
@@ -68,6 +81,12 @@ namespace memory
 
 	inline auto get_module_name() -> std::wstring
 	{
+		uint64_t base = 0, size = 0;
+		wchar_t name[MAX_PATH] = {};
+		if (ytxw::wow64::primary_module(def::process_handle, &base, &size,
+				name, MAX_PATH))
+			return std::wstring(name);
+
 		HANDLE snapshot = import::call::create_toolhelp32_snapshot(TH32CS_SNAPMODULE, globals::def::pid);
 		if (snapshot == INVALID_HANDLE_VALUE)
 			return std::wstring();
@@ -75,12 +94,12 @@ namespace memory
 		MODULEENTRY32W me = {};
 		me.dwSize = sizeof(me);
 
-		std::wstring name;
+		std::wstring result;
 		if (import::call::module32_first_w(snapshot, &me))
-			name.assign(me.szModule);
+			result.assign(me.szModule);
 
 		import::call::close_handle(snapshot);
-		return name;
+		return result;
 	}
 
 	inline auto get_module_size() -> size_t
@@ -100,6 +119,17 @@ namespace memory
 
 	inline auto get_module_by_name(const char* name) -> module_info
 	{
+		module_info found{};
+		if (name && name[0])
+		{
+			found.base = ytxw::wow64::module_base(def::process_handle, name);
+			if (found.base)
+			{
+				found.size = (size_t)ytxw::wow64::module_size(def::process_handle, name);
+				return found;
+			}
+		}
+
 		HANDLE snapshot = import::call::create_toolhelp32_snapshot(TH32CS_SNAPMODULE, globals::def::pid);
 
 		if (snapshot == INVALID_HANDLE_VALUE)
@@ -239,12 +269,11 @@ namespace memory
 
 			while (current < end)
 			{
-				MEMORY_BASIC_INFORMATION mbi = {};
-				SIZE_T ret_len = 0;
-				if (import::call::nt_query_virtual_memory(def::process_handle, (PVOID)current, 0, &mbi, sizeof(mbi), &ret_len) != 0)
+				ytxw::wow64::MemoryBasicInformation64 mbi = {};
+				if (!ytxw::wow64::query(def::process_handle, current, &mbi))
 					break;
 
-				uint64_t region_start = reinterpret_cast<uint64_t>(mbi.BaseAddress);
+				uint64_t region_start = mbi.BaseAddress;
 				uint64_t region_end   = region_start + mbi.RegionSize;
 				if (region_end <= current) break;
 
@@ -252,8 +281,8 @@ namespace memory
 				{
 					if (region_start < base) region_start = base;
 					if (region_end > end)    region_end   = end;
-					SIZE_T read_len = 0;
-					if (import::call::nt_read_virtual_memory(def::process_handle, reinterpret_cast<PVOID>(region_start), out.data() + (region_start - base), region_end - region_start, &read_len) == 0 && read_len)
+					size_t read_len = 0;
+					if (ytxw::wow64::read(def::process_handle, region_start, out.data() + (region_start - base), (size_t)(region_end - region_start), &read_len) && read_len)
 						any = true;
 				}
 				current = region_end;

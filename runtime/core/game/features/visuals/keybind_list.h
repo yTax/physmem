@@ -37,7 +37,7 @@ namespace features
 					out.reserve(8);
 					for (auto& [name, var] : cfg->all_options())
 					{
-						auto* cb = std::get_if<checkbox_t>(&var);
+						auto cb = std::get_if<checkbox_t>(&var);
 						if (!cb) continue;
 						if (!cb->keybind) continue;
 						if (cb->key_data.key == 0) continue;

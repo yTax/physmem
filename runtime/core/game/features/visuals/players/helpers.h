@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 namespace features
 {
@@ -317,7 +317,7 @@ namespace features
 					}
 
 					ImU32 col = ImColor(color[0], color[1], color[2], color[3]);
-					auto* dl  = ImGui::GetBackgroundDrawList();
+					auto dl  = ImGui::GetBackgroundDrawList();
 
 					int style = g_ctx.head_circle_style;
 
@@ -380,7 +380,7 @@ namespace features
 					ImU32 fade   = ImColor(color[0], color[1], color[2], color[3] * 0.f);
 					ImU32 shadow = ImColor(0.f, 0.f, 0.f, color[3] * 0.45f);
 
-					auto* dl = ImGui::GetBackgroundDrawList();
+					auto dl = ImGui::GetBackgroundDrawList();
 
 					dl->AddLine(p1, p2, shadow, 2.6f);
 					dl->AddLine(p1, p2, base,   1.0f);
@@ -399,7 +399,7 @@ namespace features
 
 				inline auto draw_corned_box(float x, float y, float w, float h, float* color, float thickness) -> void
 				{
-					auto* dl = ImGui::GetBackgroundDrawList();
+					auto dl = ImGui::GetBackgroundDrawList();
 					ImU32 c = overlay::ft_im(color);
 					ImU32 shadow = ImColor(0, 0, 0, 180);
 

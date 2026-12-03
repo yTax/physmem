@@ -1,9 +1,10 @@
-﻿#pragma once
+#pragma once
+#include "remote_ptr.h"
 
 namespace game
 {
 	class c_ped;
-	namespace vis { auto check(c_ped* ped, int min_pixels) -> bool; }
+	namespace vis { auto check(remote_ptr<c_ped> ped, int min_pixels) -> bool; }
 
 	namespace helper
 	{
@@ -32,12 +33,12 @@ namespace game
 		float _41, _42, _43, _44;
 	};
 
-	class c_extension
+	class c_extension : public remote_object
 	{
 	public:
 		auto vtable() -> uint64_t
 		{
-			return memory::read<uint64_t>((uint64_t)this);
+			return memory::read<uint64_t>(self);
 		}
 
 		auto get_extension_id_func() -> uint64_t
@@ -49,17 +50,17 @@ namespace game
 
 		auto flags() -> uint32_t
 		{
-			return memory::read<uint32_t>((uint64_t)this + 0x8);
+			return memory::read<uint32_t>(self + 0x8);
 		}
 	};
 
-	class c_extension_list
+	class c_extension_list : public remote_object
 	{
 	public:
 
-		auto find(uint64_t target_get_ext_id_func) -> c_extension*
+		auto find(uint64_t target_get_ext_id_func) -> remote_ptr<c_extension>
 		{
-			uint64_t head = memory::read<uint64_t>((uint64_t)this);
+			uint64_t head = memory::read<uint64_t>(self);
 
 			for (int i = 0; i < 32 && head; i++)
 			{
@@ -68,7 +69,7 @@ namespace game
 
 				if (ext)
 				{
-					auto* e = (c_extension*)ext;
+					auto e = (remote_ptr<c_extension>)ext;
 					if (e->get_extension_id_func() == target_get_ext_id_func)
 						return e;
 				}
@@ -80,7 +81,7 @@ namespace game
 		}
 	};
 
-	class c_net_object
+	class c_net_object : public remote_object
 	{
 	public:
 		enum : uint16_t
@@ -90,12 +91,12 @@ namespace game
 
 		auto network_id() -> uint16_t
 		{
-			return memory::read<uint16_t>((uint64_t)this + 0xA);
+			return memory::read<uint16_t>(self + 0xA);
 		}
 
 		auto object_type() -> uint16_t
 		{
-			return memory::read<uint16_t>((uint64_t)this + 0x8);
+			return memory::read<uint16_t>(self + 0x8);
 		}
 
 		auto is_player() -> bool
@@ -104,13 +105,13 @@ namespace game
 		}
 	};
 
-	class c_custom_shader_effect_vehicle
+	class c_custom_shader_effect_vehicle : public remote_object
 	{
 	public:
 		auto license_plate() -> std::string
 		{
 			uint8_t raw[8] = {};
-			if (import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)((uint64_t)this + 0x150), raw, 8, nullptr) != 0)
+			if (import::call::nt_read_virtual_memory(memory::def::process_handle, (self + 0x150), raw, 8, nullptr) != 0)
 				return std::string();
 
 			char out[9] = {};
@@ -129,52 +130,52 @@ namespace game
 		}
 	};
 
-	class c_draw_handler
+	class c_draw_handler : public remote_object
 	{
 	public:
-		auto shader_effect() -> c_custom_shader_effect_vehicle*
+		auto shader_effect() -> remote_ptr<c_custom_shader_effect_vehicle>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x20);
+			uint64_t p = memory::read<uint64_t>(self + 0x20);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_custom_shader_effect_vehicle*)p;
+			return (remote_ptr<c_custom_shader_effect_vehicle>)p;
 		}
 
 		auto occlusion_query_id() -> uint8_t
 		{
-			return memory::read<uint8_t>((uint64_t)this + 0x2B);
+			return memory::read<uint8_t>(self + 0x2B);
 		}
 	};
 
-	class c_skeleton_data
+	class c_skeleton_data : public remote_object
 	{
 	public:
 		auto bone_id_table() -> uint64_t
 		{
-			return memory::read<uint64_t>((uint64_t)this + 0x10);
+			return memory::read<uint64_t>(self + 0x10);
 		}
 
 		auto bone_id_slots() -> uint16_t
 		{
-			return memory::read<uint16_t>((uint64_t)this + 0x18);
+			return memory::read<uint16_t>(self + 0x18);
 		}
 
 		auto bone_count() -> uint16_t
 		{
-			return memory::read<uint16_t>((uint64_t)this + 0x1A);
+			return memory::read<uint16_t>(self + 0x1A);
 		}
 	};
 
-	class c_skeleton
+	class c_skeleton : public remote_object
 	{
 	public:
 		auto transform() -> matrix4x4
 		{
-			return memory::read<matrix4x4>((uint64_t)this + 0x8);
+			return memory::read<matrix4x4>(self + 0x8);
 		}
 
 		auto bones_address() -> uint64_t
 		{
-			return (uint64_t)this + 0x18;
+			return self + 0x18;
 		}
 
 		auto bone_matrix(uint32_t index) -> matrix4x4
@@ -183,41 +184,41 @@ namespace game
 		}
 	};
 
-	class c_frag_type
+	class c_frag_type : public remote_object
 	{
 	public:
-		auto skeleton() -> c_skeleton*
+		auto skeleton() -> remote_ptr<c_skeleton>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x178);
+			uint64_t p = memory::read<uint64_t>(self + 0x178);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_skeleton*)p;
+			return (remote_ptr<c_skeleton>)p;
 		}
 	};
 
-	class c_frag_inst
+	class c_frag_inst : public remote_object
 	{
 	public:
-		auto type() -> c_frag_type*
+		auto type() -> remote_ptr<c_frag_type>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x68);
+			uint64_t p = memory::read<uint64_t>(self + 0x68);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_frag_type*)p;
+			return (remote_ptr<c_frag_type>)p;
 		}
 
-		auto skeleton() -> c_skeleton*
+		auto skeleton() -> remote_ptr<c_skeleton>
 		{
-			auto* t = type();
+			auto t = type();
 			if (!t) return nullptr;
 			return t->skeleton();
 		}
 	};
 
-	class c_ped_personality
+	class c_ped_personality : public remote_object
 	{
 	public:
 		auto entry_address(uint16_t idx) -> uint64_t
 		{
-			return (uint64_t)this + (uint64_t)idx * (uint64_t)game::offsets::personality::entry_size;
+			return self + (uint64_t)idx * (uint64_t)game::offsets::personality::entry_size;
 		}
 
 		auto is_male(uint16_t idx) -> int
@@ -228,152 +229,152 @@ namespace game
 		}
 	};
 
-	class c_ped_model_info
+	class c_ped_model_info : public remote_object
 	{
 	public:
 		auto personality_idx() -> int16_t
 		{
-			return memory::read<int16_t>((uint64_t)this + game::offsets::ped_mi::personality_idx);
+			return memory::read<int16_t>(self + game::offsets::ped_mi::personality_idx);
 		}
 	};
 
-	class c_player_info
+	class c_player_info : public remote_object
 	{
 	public:
 		auto player_id() -> int
 		{
-			return memory::read<int>((uint64_t)this + 0xE8);
+			return memory::read<int>(self + 0xE8);
 		}
 
 		auto peer_address() -> uint64_t
 		{
-			return (uint64_t)this + 0x20;
+			return self + 0x20;
 		}
 
 		auto set_stamina(float v) -> void
 		{
-			memory::write<float>((uint64_t)this + 0xD54, v);
+			memory::write<float>(self + 0xD54, v);
 		}
 
 		auto max_stamina() -> float
 		{
-			return memory::read<float>((uint64_t)this + 0xD58);
+			return memory::read<float>(self + 0xD58);
 		}
 
 		auto run_speed_mult() -> float
 		{
-			return memory::read<float>((uint64_t)this + 0xD50);
+			return memory::read<float>(self + 0xD50);
 		}
 
 		auto set_run_speed_mult(float v) -> void
 		{
-			memory::write<float>((uint64_t)this + 0xD50, v);
+			memory::write<float>(self + 0xD50, v);
 		}
 	};
 
-	class c_weapon_info
+	class c_weapon_info : public remote_object
 	{
 	public:
 		auto name() -> std::string
 		{
-			uint64_t str_ptr = memory::read<uint64_t>((uint64_t)this + 0x5F0);
+			uint64_t str_ptr = memory::read<uint64_t>(self + 0x5F0);
 			if (!str_ptr) return std::string();
 			return memory::read_string(str_ptr, 64);
 		}
 	};
 
-	class c_cweapon_info
+	class c_cweapon_info : public remote_object
 	{
 	public:
 		auto bullet_speed() -> float
 		{
-			return memory::read<float>((uint64_t)this + 0x11C);
+			return memory::read<float>(self + 0x11C);
 		}
 
 		auto weapon_range() -> float
 		{
-			return memory::read<float>((uint64_t)this + 0x28C);
+			return memory::read<float>(self + 0x28C);
 		}
 
 		auto weapon_hash() -> uint32_t
 		{
-			return memory::read<uint32_t>((uint64_t)this + 0x10);
+			return memory::read<uint32_t>(self + 0x10);
 		}
 
 		auto ammo_type() -> int32_t
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x60);
+			uint64_t p = memory::read<uint64_t>(self + 0x60);
 			if (!is_valid_ptr(p)) return 0;
 			return memory::read<int32_t>(p + 0x10);
 		}
 	};
 
-	class c_cweapon
+	class c_cweapon : public remote_object
 	{
 	public:
-		auto weapon_info() -> c_cweapon_info*
+		auto weapon_info() -> remote_ptr<c_cweapon_info>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x40);
+			uint64_t p = memory::read<uint64_t>(self + 0x40);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_cweapon_info*)p;
+			return (remote_ptr<c_cweapon_info>)p;
 		}
 
 	};
 
-	class c_ped_equipped_weapon
+	class c_ped_equipped_weapon : public remote_object
 	{
 	public:
 
-		auto weapon() -> c_cweapon*
+		auto weapon() -> remote_ptr<c_cweapon>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x320);
+			uint64_t p = memory::read<uint64_t>(self + 0x320);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_cweapon*)p;
+			return (remote_ptr<c_cweapon>)p;
 		}
 	};
 
-	class c_ped_weapon_manager
+	class c_ped_weapon_manager : public remote_object
 	{
 	public:
-		auto equipped_weapon_info() -> c_weapon_info*
+		auto equipped_weapon_info() -> remote_ptr<c_weapon_info>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x68);
+			uint64_t p = memory::read<uint64_t>(self + 0x68);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_weapon_info*)p;
+			return (remote_ptr<c_weapon_info>)p;
 		}
 
-		auto equipped_weapon() -> c_ped_equipped_weapon*
+		auto equipped_weapon() -> remote_ptr<c_ped_equipped_weapon>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x78);
+			uint64_t p = memory::read<uint64_t>(self + 0x78);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_ped_equipped_weapon*)p;
+			return (remote_ptr<c_ped_equipped_weapon>)p;
 		}
 
-		auto active_weapon() -> c_cweapon*
+		auto active_weapon() -> remote_ptr<c_cweapon>
 		{
-			auto* eq = equipped_weapon();
+			auto eq = equipped_weapon();
 			if (!eq) return nullptr;
 			return eq->weapon();
 		}
 
 		auto current_weapon_object() -> uint64_t
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x20);
+			uint64_t p = memory::read<uint64_t>(self + 0x20);
 			if (!is_valid_ptr(p)) return 0;
 			return p;
 		}
 	};
 
-	class c_dynamic_entity_component
+	class c_dynamic_entity_component : public remote_object
 	{
 	public:
 		auto collider_address() -> uint64_t
 		{
-			return memory::read<uint64_t>((uint64_t)this + 0x50);
+			return memory::read<uint64_t>(self + 0x50);
 		}
 	};
 
-	class c_ped
+	class c_ped : public remote_object
 	{
 	public:
 		auto to_handle() -> int
@@ -385,12 +386,12 @@ namespace game
 			if (!pool) return 0;
 
 			uint64_t arrays[2] = {};
-			import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)pool, arrays, sizeof(arrays), nullptr);
+			import::call::nt_read_virtual_memory(memory::def::process_handle, pool, arrays, sizeof(arrays), nullptr);
 			const uint64_t entity_array = arrays[0];
 			const uint64_t aux_array    = arrays[1];
 			if (!entity_array || !aux_array) return 0;
 
-			const uint64_t self = (uint64_t)this;
+			const uint64_t self = self;
 
 			static std::atomic<uint64_t> cached_self { 0 };
 			static std::atomic<int>      cached_idx  { -1 };
@@ -411,7 +412,7 @@ namespace game
 			{
 				const int n = (std::min)(CHUNK, TOTAL - base);
 				SIZE_T got = 0;
-				import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)(entity_array + (uint64_t)base * 0x10), buf.data(), (size_t)n * 0x10, &got);
+				import::call::nt_read_virtual_memory(memory::def::process_handle, (entity_array + (uint64_t)base * 0x10), buf.data(), (size_t)n * 0x10, &got);
 				const int have = (int)(got / 0x10);
 				for (int i = 0; i < have; ++i)
 					if (buf[(size_t)i * 2 + 1] == self)
@@ -428,12 +429,12 @@ namespace game
 
 		auto coordinates() -> vec3
 		{
-			return memory::read<vec3>((uint64_t)this + 0x90);
+			return memory::read<vec3>(self + 0x90);
 		}
 
 		auto matrix() -> matrix4x4
 		{
-			return memory::read<matrix4x4>((uint64_t)this + 0x60);
+			return memory::read<matrix4x4>(self + 0x60);
 		}
 
 		auto forward() -> vec3
@@ -442,66 +443,66 @@ namespace game
 			return { m._21, m._22, m._23 };
 		}
 
-		auto model_info() -> c_ped_model_info*
+		auto model_info() -> remote_ptr<c_ped_model_info>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x20);
+			uint64_t p = memory::read<uint64_t>(self + 0x20);
 			if (!is_valid_ptr(p)) return nullptr;
 
-			return (c_ped_model_info*)p;
+			return (remote_ptr<c_ped_model_info>)p;
 		}
 
-		auto extension_list() -> c_extension_list*
+		auto extension_list() -> remote_ptr<c_extension_list>
 		{
-			return (c_extension_list*)((uint64_t)this + game::offsets::is_vis::extension_list_off);
+			return (remote_ptr<c_extension_list>)(self + game::offsets::is_vis::extension_list_off);
 		}
 
-		auto draw_handler() -> c_draw_handler*
+		auto draw_handler() -> remote_ptr<c_draw_handler>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x48);
+			uint64_t p = memory::read<uint64_t>(self + 0x48);
 			if (!is_valid_ptr(p)) return nullptr;
 
-			return (c_draw_handler*)p;
+			return (remote_ptr<c_draw_handler>)p;
 		}
 
-		auto net_object() -> c_net_object*
+		auto net_object() -> remote_ptr<c_net_object>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + game::offsets::is_vis::netobj_ptr);
+			uint64_t p = memory::read<uint64_t>(self + game::offsets::is_vis::netobj_ptr);
 			if (!is_valid_ptr(p)) return nullptr;
 
-			return (c_net_object*)p;
+			return (remote_ptr<c_net_object>)p;
 		}
 
-		auto frag_inst() -> c_frag_inst*
+		auto frag_inst() -> remote_ptr<c_frag_inst>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x1430);
+			uint64_t p = memory::read<uint64_t>(self + 0x1430);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_frag_inst*)p;
+			return (remote_ptr<c_frag_inst>)p;
 		}
 
-		auto player_info() -> c_player_info*
+		auto player_info() -> remote_ptr<c_player_info>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + game::offsets::ped::state + 0x10);
+			uint64_t p = memory::read<uint64_t>(self + game::offsets::ped::state + 0x10);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_player_info*)p;
+			return (remote_ptr<c_player_info>)p;
 		}
 
-		auto weapon_manager() -> c_ped_weapon_manager*
+		auto weapon_manager() -> remote_ptr<c_ped_weapon_manager>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + game::offsets::ped::state + 0x20);
+			uint64_t p = memory::read<uint64_t>(self + game::offsets::ped::state + 0x20);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_ped_weapon_manager*)p;
+			return (remote_ptr<c_ped_weapon_manager>)p;
 		}
 
-		auto dynamic_component() -> c_dynamic_entity_component*
+		auto dynamic_component() -> remote_ptr<c_dynamic_entity_component>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x50);
+			uint64_t p = memory::read<uint64_t>(self + 0x50);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_dynamic_entity_component*)p;
+			return (remote_ptr<c_dynamic_entity_component>)p;
 		}
 
 		auto velocity() -> vec3
 		{
-			auto* dc = dynamic_component();
+			auto dc = dynamic_component();
 			if (!dc) return { 0.f, 0.f, 0.f };
 
 			uint64_t coll = dc->collider_address();
@@ -512,22 +513,22 @@ namespace game
 
 		auto bullet_speed() -> float
 		{
-			auto* mgr = weapon_manager();
+			auto mgr = weapon_manager();
 			if (!mgr) return 0.f;
-			auto* w = mgr->active_weapon();
+			auto w = mgr->active_weapon();
 			if (!w) return 0.f;
-			auto* wi = w->weapon_info();
+			auto wi = w->weapon_info();
 			if (!wi) return 0.f;
 			float s = wi->bullet_speed();
 			if (s < 50.f || s > 10000.f) return 0.f;
 			return s;
 		}
 
-		auto my_vehicle() -> class c_vehicle*
+		auto my_vehicle() -> remote_ptr<c_vehicle>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x1530);
+			uint64_t p = memory::read<uint64_t>(self + 0x1530);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (class c_vehicle*)p;
+			return (remote_ptr<c_vehicle>)p;
 		}
 
 		auto is_npc() -> bool
@@ -537,12 +538,12 @@ namespace game
 
 		auto occlusion_flags() -> uint32_t
 		{
-			return memory::read<uint32_t>((uint64_t)this + 0xC0);
+			return memory::read<uint32_t>(self + 0xC0);
 		}
 
 		auto set_occlusion_flags(uint32_t v) -> void
 		{
-			memory::write<uint32_t>((uint64_t)this + 0xC0, v);
+			memory::write<uint32_t>(self + 0xC0, v);
 		}
 
 		auto is_invisible_to_script() -> bool
@@ -550,8 +551,8 @@ namespace game
 			uint64_t fn = game::offsets::is_vis::get_ext_id_func;
 			if (!fn) return false;
 
-			auto* list = extension_list();
-			auto* ext  = list->find(fn);
+			auto list = extension_list();
+			auto ext  = list->find(fn);
 			if (!ext) return false;
 
 			return (ext->flags() & (1u << 2)) == 0;
@@ -559,7 +560,7 @@ namespace game
 
 		auto is_invisible_cheat() -> bool
 		{
-			auto* nob = net_object();
+			auto nob = net_object();
 			if (!nob)
 				return is_invisible_to_script();
 
@@ -586,7 +587,7 @@ namespace game
 			const uint64_t counter = game::offsets::is_vis::frame_count_addr;
 			if (!counter) return true;
 
-			const uint8_t last = memory::read<uint8_t>((uint64_t)this + game::offsets::is_vis::frame_visible_off);
+			const uint8_t last = memory::read<uint8_t>(self + game::offsets::is_vis::frame_visible_off);
 			const uint8_t now  = memory::read<uint8_t>(counter);
 			const int8_t  diff = (int8_t)(uint8_t)(now - last);
 			return diff >= -1 && diff <= 2;
@@ -594,9 +595,9 @@ namespace game
 
 		auto pixel_count() -> int
 		{
-			if (!this) return -1;
+			if (!self) return -1;
 
-			uint64_t fw_draw_data = memory::read<uint64_t>((uint64_t)this + 0x48);
+			uint64_t fw_draw_data = memory::read<uint64_t>(self + 0x48);
 			if (!is_valid_ptr(fw_draw_data))
 				return -1;
 
@@ -620,42 +621,42 @@ namespace game
 		auto health() -> float
 		{
 			if (!game::offsets::health) return 0.f;
-			return memory::read<float>((uint64_t)this + game::offsets::health);
+			return memory::read<float>(self + game::offsets::health);
 		}
 
 		auto max_health() -> float
 		{
 			if (!game::offsets::max_health) return 0.f;
-			return memory::read<float>((uint64_t)this + game::offsets::max_health);
+			return memory::read<float>(self + game::offsets::max_health);
 		}
 
 		auto health_threshold() -> float
 		{
 			if (!game::offsets::health_threshold) return 0.f;
-			return memory::read<float>((uint64_t)this + game::offsets::health_threshold);
+			return memory::read<float>(self + game::offsets::health_threshold);
 		}
 
 		auto armor() -> float
 		{
 			if (!game::offsets::armor) return 0.f;
-			return memory::read<float>((uint64_t)this + game::offsets::armor);
+			return memory::read<float>(self + game::offsets::armor);
 		}
 
 		auto set_health(float v) -> void
 		{
 			if (!game::offsets::health) return;
-			memory::write<float>((uint64_t)this + game::offsets::health, v);
+			memory::write<float>(self + game::offsets::health, v);
 		}
 
 		auto set_armor(float v) -> void
 		{
 			if (!game::offsets::armor) return;
-			memory::write<float>((uint64_t)this + game::offsets::armor, v);
+			memory::write<float>(self + game::offsets::armor, v);
 		}
 
 		auto entity_type_dword() -> uint32_t
 		{
-			return memory::read<uint32_t>((uint64_t)this + game::offsets::ped::state);
+			return memory::read<uint32_t>(self + game::offsets::ped::state);
 		}
 
 		auto death_state() -> uint32_t
@@ -672,7 +673,7 @@ namespace game
 		{
 			constexpr int TASK_COMBAT_ROLL = 3;
 
-			uint64_t intel = memory::read<uint64_t>((uint64_t)this + offsets::funcs::ped_intelligence);
+			uint64_t intel = memory::read<uint64_t>(self + offsets::funcs::ped_intelligence);
 			if (!is_valid_ptr(intel)) return false;
 
 			uint64_t task = memory::read<uint64_t>(intel + offsets::funcs::ped_primary_task);
@@ -692,7 +693,7 @@ namespace game
 		auto is_npc_by_type() -> bool
 		{
 			if (player_info() != nullptr) return false;
-			if (auto* nob = net_object(); nob && nob->is_player()) return false;
+			if (auto nob = net_object(); nob && nob->is_player()) return false;
 			uint32_t flags = entity_type_dword();
 			if (!flags) return false;
 			return ((flags << 11) >> 25) != 2;
@@ -700,10 +701,10 @@ namespace game
 
 		auto weapon_name() -> std::string
 		{
-			auto* mgr = weapon_manager();
+			auto mgr = weapon_manager();
 			if (!mgr) return std::string();
 
-			auto* info = mgr->equipped_weapon_info();
+			auto info = mgr->equipped_weapon_info();
 			if (!info) return std::string();
 
 			return info->name();
@@ -714,7 +715,7 @@ namespace game
 			if (!game::offsets::personality::table_ptr_addr)
 				return -1;
 
-			auto* mi = model_info();
+			auto mi = model_info();
 			if (!mi) return -1;
 
 			int16_t idx = mi->personality_idx();
@@ -723,7 +724,7 @@ namespace game
 			uint64_t table = memory::read<uint64_t>(game::offsets::personality::table_ptr_addr);
 			if (!is_valid_ptr(table)) return -1;
 
-			return ((c_ped_personality*)table)->is_male((uint16_t)idx);
+			return ((remote_ptr<c_ped_personality>)table)->is_male((uint16_t)idx);
 		}
 
 		auto gender_tag() -> std::string
@@ -738,7 +739,7 @@ namespace game
 		{
 			if (idx >= 0x1CE) return false;
 			constexpr uint32_t PED_CONFIG_FLAGS_STORAGE = 0x1444;
-			uint64_t addr = (uint64_t)this + PED_CONFIG_FLAGS_STORAGE + (idx >> 5) * 4u;
+			uint64_t addr = self + PED_CONFIG_FLAGS_STORAGE + (idx >> 5) * 4u;
 			uint32_t dw   = memory::read<uint32_t>(addr);
 			return (dw & (1u << (idx & 31u))) != 0;
 		}
@@ -747,7 +748,7 @@ namespace game
 		{
 			if (idx >= 0x1CE) return;
 			constexpr uint32_t PED_CONFIG_FLAGS_STORAGE = 0x1444;
-			uint64_t addr = (uint64_t)this + PED_CONFIG_FLAGS_STORAGE + (idx >> 5) * 4u;
+			uint64_t addr = self + PED_CONFIG_FLAGS_STORAGE + (idx >> 5) * 4u;
 			uint32_t dw   = memory::read<uint32_t>(addr);
 			uint32_t bit  = 1u << (idx & 31u);
 			uint32_t nw   = on ? (dw | bit) : (dw & ~bit);
@@ -771,27 +772,27 @@ namespace game
 		auto has_anti_aim() -> bool { return has_ghost(); }
 	};
 
-	class c_vehicle_model_info
+	class c_vehicle_model_info : public remote_object
 	{
 	public:
 		auto name_hash() -> uint32_t
 		{
-			return memory::read<uint32_t>((uint64_t)this + 0x18);
+			return memory::read<uint32_t>(self + 0x18);
 		}
 
 		auto bbox_min() -> vec3
 		{
-			return memory::read<vec3>((uint64_t)this + 0x30);
+			return memory::read<vec3>(self + 0x30);
 		}
 
 		auto bbox_max() -> vec3
 		{
-			return memory::read<vec3>((uint64_t)this + 0x40);
+			return memory::read<vec3>(self + 0x40);
 		}
 
 		auto archetype_type_byte() -> uint8_t
 		{
-			return memory::read<uint8_t>((uint64_t)this + game::offsets::mi::archetype_byte);
+			return memory::read<uint8_t>(self + game::offsets::mi::archetype_byte);
 		}
 
 		auto is_vehicle() -> bool
@@ -806,7 +807,7 @@ namespace game
 
 			char buf[16];
 			memset(buf, 0, sizeof(buf));
-			import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)((uint64_t)this + game::offsets::mi::game_name), buf, 15, nullptr);
+			import::call::nt_read_virtual_memory(memory::def::process_handle, (self + game::offsets::mi::game_name), buf, 15, nullptr);
 			buf[15] = 0;
 
 			for (int i = 0; i < 16; i++)
@@ -830,7 +831,7 @@ namespace game
 
 			char buf[16];
 			memset(buf, 0, sizeof(buf));
-			import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)((uint64_t)this + game::offsets::mi::make_name), buf, 15, nullptr);
+			import::call::nt_read_virtual_memory(memory::def::process_handle, (self + game::offsets::mi::make_name), buf, 15, nullptr);
 			buf[15] = 0;
 
 			for (int i = 0; i < 16; i++)
@@ -849,7 +850,7 @@ namespace game
 
 		auto default_body_health_max() -> float
 		{
-			float v = memory::read<float>((uint64_t)this + game::offsets::mi::health_max);
+			float v = memory::read<float>(self + game::offsets::mi::health_max);
 			if (v < 1.f || v > 1.0e7f)
 				return 1000.f;
 
@@ -858,75 +859,75 @@ namespace game
 
 		auto wheel_radius() -> float
 		{
-			float r = memory::read<float>((uint64_t)this + 0x488);
+			float r = memory::read<float>(self + 0x488);
 			if (r < 0.05f || r > 2.0f) return 0.35f;
 			return r;
 		}
 
 		auto vehicle_type() -> uint32_t
 		{
-			return memory::read<uint32_t>((uint64_t)this + 0x4D8);
+			return memory::read<uint32_t>(self + 0x4D8);
 		}
 	};
 
-	class c_wheel
+	class c_wheel : public remote_object
 	{
 	public:
 		auto hierarchy_id() -> uint16_t
 		{
-			return memory::read<uint16_t>((uint64_t)this + game::offsets::wheel::hierarchy_id);
+			return memory::read<uint16_t>(self + game::offsets::wheel::hierarchy_id);
 		}
 
 		auto tire_health() -> float
 		{
-			return memory::read<float>((uint64_t)this + game::offsets::wheel::tire_health);
+			return memory::read<float>(self + game::offsets::wheel::tire_health);
 		}
 	};
 
-	class c_vehicle
+	class c_vehicle : public remote_object
 	{
 	public:
 		auto coordinates() -> vec3
 		{
-			return memory::read<vec3>((uint64_t)this + 0x90);
+			return memory::read<vec3>(self + 0x90);
 		}
 
 		auto matrix() -> matrix4x4
 		{
-			return memory::read<matrix4x4>((uint64_t)this + 0x60);
+			return memory::read<matrix4x4>(self + 0x60);
 		}
 
-		auto model_info() -> c_vehicle_model_info*
+		auto model_info() -> remote_ptr<c_vehicle_model_info>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x20);
+			uint64_t p = memory::read<uint64_t>(self + 0x20);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_vehicle_model_info*)p;
+			return (remote_ptr<c_vehicle_model_info>)p;
 		}
 
-		auto frag_inst() -> c_frag_inst*
+		auto frag_inst() -> remote_ptr<c_frag_inst>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x30);
+			uint64_t p = memory::read<uint64_t>(self + 0x30);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_frag_inst*)p;
+			return (remote_ptr<c_frag_inst>)p;
 		}
 
-		auto draw_handler() -> c_draw_handler*
+		auto draw_handler() -> remote_ptr<c_draw_handler>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x48);
+			uint64_t p = memory::read<uint64_t>(self + 0x48);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_draw_handler*)p;
+			return (remote_ptr<c_draw_handler>)p;
 		}
 
-		auto dynamic_component() -> c_dynamic_entity_component*
+		auto dynamic_component() -> remote_ptr<c_dynamic_entity_component>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x50);
+			uint64_t p = memory::read<uint64_t>(self + 0x50);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_dynamic_entity_component*)p;
+			return (remote_ptr<c_dynamic_entity_component>)p;
 		}
 
 		auto velocity() -> vec3
 		{
-			auto* dc = dynamic_component();
+			auto dc = dynamic_component();
 			if (!dc) return { 0.f, 0.f, 0.f };
 
 			uint64_t coll = dc->collider_address();
@@ -937,17 +938,17 @@ namespace game
 
 		auto occlusion_flags() -> uint32_t
 		{
-			return memory::read<uint32_t>((uint64_t)this + game::offsets::is_vis::ped_flags_off);
+			return memory::read<uint32_t>(self + game::offsets::is_vis::ped_flags_off);
 		}
 
 		auto set_occlusion_flags(uint32_t v) -> void
 		{
-			memory::write<uint32_t>((uint64_t)this + game::offsets::is_vis::ped_flags_off, v);
+			memory::write<uint32_t>(self + game::offsets::is_vis::ped_flags_off, v);
 		}
 
 		auto is_visible(int min_pixels = 100) -> bool
 		{
-			uint64_t fw_draw_data = memory::read<uint64_t>((uint64_t)this + 0x48);
+			uint64_t fw_draw_data = memory::read<uint64_t>(self + 0x48);
 			if (fw_draw_data)
 			{
 				uint32_t query_id = memory::read<uint8_t>(fw_draw_data + 0x2B) & 0xFF;
@@ -959,12 +960,12 @@ namespace game
 
 		auto health() -> float
 		{
-			return memory::read<float>((uint64_t)this + 0x280);
+			return memory::read<float>(self + 0x280);
 		}
 
 		auto health_max() -> float
 		{
-			auto* mi = model_info();
+			auto mi = model_info();
 			if (!mi)
 				return 1000.f;
 
@@ -978,12 +979,12 @@ namespace game
 
 		auto lock_state() -> uint32_t
 		{
-			return memory::read<uint32_t>((uint64_t)this + game::offsets::veh::lock_state);
+			return memory::read<uint32_t>(self + game::offsets::veh::lock_state);
 		}
 
 		auto set_lock_state(uint32_t v) -> void
 		{
-			memory::write<uint32_t>((uint64_t)this + game::offsets::veh::lock_state, v);
+			memory::write<uint32_t>(self + game::offsets::veh::lock_state, v);
 		}
 
 		auto is_locked() -> bool
@@ -1007,10 +1008,10 @@ namespace game
 
 		auto license_plate() -> std::string
 		{
-			auto* dh = draw_handler();
+			auto dh = draw_handler();
 			if (!dh) return std::string();
 
-			auto* se = dh->shader_effect();
+			auto se = dh->shader_effect();
 			if (!se) return std::string();
 
 			return se->license_plate();
@@ -1018,22 +1019,22 @@ namespace game
 
 		auto seat_count() -> uint8_t
 		{
-			return memory::read<uint8_t>((uint64_t)this + game::offsets::veh::seats_count);
+			return memory::read<uint8_t>(self + game::offsets::veh::seats_count);
 		}
 
 		auto driver_seat_index() -> uint8_t
 		{
-			return memory::read<uint8_t>((uint64_t)this + game::offsets::veh::seats_driver);
+			return memory::read<uint8_t>(self + game::offsets::veh::seats_driver);
 		}
 
-		auto seat_occupier(uint8_t seat) -> c_ped*
+		auto seat_occupier(uint8_t seat) -> remote_ptr<c_ped>
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + game::offsets::veh::seats_array + (uint64_t)seat * 8);
+			uint64_t p = memory::read<uint64_t>(self + game::offsets::veh::seats_array + (uint64_t)seat * 8);
 			if (!is_valid_ptr(p)) return nullptr;
-			return (c_ped*)p;
+			return (remote_ptr<c_ped>)p;
 		}
 
-		auto driver() -> c_ped*
+		auto driver() -> remote_ptr<c_ped>
 		{
 			uint8_t no   = seat_count();
 			uint8_t didx = driver_seat_index();
@@ -1058,25 +1059,25 @@ namespace game
 
 		auto wheel_count() -> uint32_t
 		{
-			uint32_t n = memory::read<uint32_t>((uint64_t)this + game::offsets::veh::wheels_count);
+			uint32_t n = memory::read<uint32_t>(self + game::offsets::veh::wheels_count);
 			if (n > 24) return 0;
 			return n;
 		}
 
-		auto wheel(uint32_t i) -> c_wheel*
+		auto wheel(uint32_t i) -> remote_ptr<c_wheel>
 		{
-			uint64_t arr = memory::read<uint64_t>((uint64_t)this + game::offsets::veh::wheels_array);
+			uint64_t arr = memory::read<uint64_t>(self + game::offsets::veh::wheels_array);
 			if (!is_valid_ptr(arr)) return nullptr;
 
 			uint64_t w = memory::read<uint64_t>(arr + (uint64_t)i * 8);
 			if (!is_valid_ptr(w)) return nullptr;
 
-			return (c_wheel*)w;
+			return (remote_ptr<c_wheel>)w;
 		}
 
 		auto tire_health(uint32_t i) -> float
 		{
-			auto* w = wheel(i);
+			auto w = wheel(i);
 			if (!w) return 1000.f;
 			return w->tire_health();
 		}
@@ -1090,27 +1091,27 @@ namespace game
 
 		auto vehicle_damage() -> uint64_t
 		{
-			return (uint64_t)this + game::offsets::veh::damage_off;
+			return self + game::offsets::veh::damage_off;
 		}
 
 		auto engine_health() -> float
 		{
-			return memory::read<float>((uint64_t)this + game::offsets::veh::engine_health);
+			return memory::read<float>(self + game::offsets::veh::engine_health);
 		}
 
 		auto set_engine_health(float v) -> void
 		{
-			memory::write<float>((uint64_t)this + game::offsets::veh::engine_health, v);
+			memory::write<float>(self + game::offsets::veh::engine_health, v);
 		}
 
 		auto set_body_health(float v) -> void
 		{
-			memory::write<float>((uint64_t)this + 0x280, v);
+			memory::write<float>(self + 0x280, v);
 		}
 
 		auto set_engine_state(uint8_t v) -> void
 		{
-			memory::write<uint8_t>((uint64_t)this + game::offsets::veh::engine_state, v);
+			memory::write<uint8_t>(self + game::offsets::veh::engine_state, v);
 		}
 
 		auto start_engine() -> void
@@ -1120,7 +1121,7 @@ namespace game
 
 		auto handling_data() -> uint64_t
 		{
-			uint64_t p = memory::read<uint64_t>((uint64_t)this + 0x960);
+			uint64_t p = memory::read<uint64_t>(self + 0x960);
 			if (!is_valid_ptr(p)) return 0;
 			return p;
 		}
@@ -1131,22 +1132,22 @@ namespace game
 		}
 	};
 
-	class c_ped_list
+	class c_ped_list : public remote_object
 	{
 	public:
-		auto ped(int index) -> c_ped*
+		auto ped(int index) -> remote_ptr<c_ped>
 		{
-			return (c_ped*)memory::read<uint64_t>((uint64_t)this + (index * 0x10));
+			return (remote_ptr<c_ped>)memory::read<uint64_t>(self + (index * 0x10));
 		}
 
-		auto read_all(uint32_t max, std::vector<c_ped*>& out) -> void
+		auto read_all(uint32_t max, std::vector<remote_ptr<c_ped>>& out) -> void
 		{
 
 			if (max > 4096) max = 4096;
-			uint64_t raw[4096 * 2] = {};
+			std::vector<uint64_t> raw((size_t)max * 2, 0);
 
 			SIZE_T got = 0;
-			import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)this, raw, max * 0x10, &got);
+			import::call::nt_read_virtual_memory(memory::def::process_handle, (uintptr_t)self, raw.data(), max * 0x10, &got);
 
 			uint32_t got_entries = (uint32_t)(got / 0x10);
 			if (got_entries > max) got_entries = max;
@@ -1155,27 +1156,27 @@ namespace game
 			out.reserve(got_entries);
 			for (uint32_t i = 0; i < got_entries; i++)
 			{
-				c_ped* p = (c_ped*)raw[i * 2];
+				remote_ptr<c_ped> p = (remote_ptr<c_ped>)raw[i * 2];
 				if (is_valid_ptr((uint64_t)p)) out.push_back(p);
 			}
 		}
 	};
 
-	class c_vehicle_list
+	class c_vehicle_list : public remote_object
 	{
 	public:
-		auto vehicle(int index) -> c_vehicle*
+		auto vehicle(int index) -> remote_ptr<c_vehicle>
 		{
-			return (c_vehicle*)memory::read<uint64_t>((uint64_t)this + (index * 0x10));
+			return (remote_ptr<c_vehicle>)memory::read<uint64_t>(self + (index * 0x10));
 		}
 
-		auto read_all(uint32_t max, std::vector<c_vehicle*>& out) -> void
+		auto read_all(uint32_t max, std::vector<remote_ptr<c_vehicle>>& out) -> void
 		{
 			if (max > 4096) max = 4096;
-			uint64_t raw[4096 * 2] = {};
+			std::vector<uint64_t> raw((size_t)max * 2, 0);
 
 			SIZE_T got = 0;
-			import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)this, raw, max * 0x10, &got);
+			import::call::nt_read_virtual_memory(memory::def::process_handle, (uintptr_t)self, raw.data(), max * 0x10, &got);
 
 			uint32_t got_entries = (uint32_t)(got / 0x10);
 			if (got_entries > max) got_entries = max;
@@ -1184,41 +1185,41 @@ namespace game
 			out.reserve(got_entries);
 			for (uint32_t i = 0; i < got_entries; i++)
 			{
-				c_vehicle* v = (c_vehicle*)raw[i * 2];
+				remote_ptr<c_vehicle> v = (remote_ptr<c_vehicle>)raw[i * 2];
 				if (is_valid_ptr((uint64_t)v)) out.push_back(v);
 			}
 		}
 	};
 
-	class c_ped_interface
+	class c_ped_interface : public remote_object
 	{
 	public:
-		auto ped_list() -> c_ped_list*
+		auto ped_list() -> remote_ptr<c_ped_list>
 		{
-			return (c_ped_list*)memory::read<uint64_t>((uint64_t)this + 0x100);
+			return (remote_ptr<c_ped_list>)memory::read<uint64_t>(self + 0x100);
 		}
 
 		auto ped_maximum() -> uint32_t
 		{
-			return memory::read<uint32_t>((uint64_t)this + 0x108);
+			return memory::read<uint32_t>(self + 0x108);
 		}
 	};
 
-	class c_vehicle_interface
+	class c_vehicle_interface : public remote_object
 	{
 	public:
-		auto vehicle_list() -> c_vehicle_list*
+		auto vehicle_list() -> remote_ptr<c_vehicle_list>
 		{
-			return (c_vehicle_list*)memory::read<uint64_t>((uint64_t)this + 0x180);
+			return (remote_ptr<c_vehicle_list>)memory::read<uint64_t>(self + 0x180);
 		}
 
 		auto vehicle_maximum() -> uint32_t
 		{
-			return memory::read<uint32_t>((uint64_t)this + 0x188);
+			return memory::read<uint32_t>(self + 0x188);
 		}
 	};
 
-	class c_replay_interface
+	class c_replay_interface : public remote_object
 	{
 	public:
 		static auto find() -> uint64_t
@@ -1232,18 +1233,18 @@ namespace game
 			return 0;
 		}
 
-		auto vehicle_interface() -> c_vehicle_interface*
+		auto vehicle_interface() -> remote_ptr<c_vehicle_interface>
 		{
-			return (c_vehicle_interface*)memory::read<uint64_t>((uint64_t)this + 0x10);
+			return (remote_ptr<c_vehicle_interface>)memory::read<uint64_t>(self + 0x10);
 		}
 
-		auto ped_interface() -> c_ped_interface*
+		auto ped_interface() -> remote_ptr<c_ped_interface>
 		{
-			return (c_ped_interface*)memory::read<uint64_t>((uint64_t)this + 0x18);
+			return (remote_ptr<c_ped_interface>)memory::read<uint64_t>(self + 0x18);
 		}
 	};
 
-	class c_view_port
+	class c_view_port : public remote_object
 	{
 	public:
 		static auto find() -> uint64_t
@@ -1347,7 +1348,7 @@ namespace game
 		}
 	};
 
-	class c_camera
+	class c_camera : public remote_object
 	{
 	public:
 		static auto find() -> uint64_t
@@ -1362,7 +1363,7 @@ namespace game
 		}
 	};
 
-	class c_world
+	class c_world : public remote_object
 	{
 	public:
 		static auto find() -> uint64_t
@@ -1374,9 +1375,9 @@ namespace game
 			return memory::resolve_rip(result);
 		}
 
-		auto local_player() -> c_ped*
+		auto local_player() -> remote_ptr<c_ped>
 		{
-			return (c_ped*)memory::read<uint64_t>((uint64_t)this + 0x8);
+			return (remote_ptr<c_ped>)memory::read<uint64_t>(self + 0x8);
 		}
 	};
 }

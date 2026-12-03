@@ -18,7 +18,7 @@ namespace features::legit::aim_mover
 		return fpc;
 	}
 
-	inline auto local_in_vehicle(game::c_ped* local) -> bool
+	inline auto local_in_vehicle(game::remote_ptr<game::c_ped> local) -> bool
 	{
 		if (!local) return false;
 		uint32_t flags = memory::read<uint32_t>((uint64_t)local + 0x1448);
@@ -44,7 +44,7 @@ namespace features::legit::aim_mover
 		return memory::read<game::vec3>(fpc + 0x60);
 	}
 
-	inline auto crosshair_is_sane(game::c_ped* local, const game::vec3& crosshair) -> bool
+	inline auto crosshair_is_sane(game::remote_ptr<game::c_ped> local, const game::vec3& crosshair) -> bool
 	{
 		if (!local) return false;
 		auto pp = local->coordinates();
@@ -55,7 +55,7 @@ namespace features::legit::aim_mover
 		return dist_sq >= 0.5f * 0.5f;
 	}
 
-	inline auto is_first_person(uint64_t fpc, game::c_ped* local) -> bool
+	inline auto is_first_person(uint64_t fpc, game::remote_ptr<game::c_ped> local) -> bool
 	{
 		bool is_first_person = true;
 
@@ -134,10 +134,10 @@ namespace features::legit::aim_mover
 		return (230.f / sv) * user;
 	}
 
-	inline game::c_ped* style_track_ped = nullptr;
+	inline game::remote_ptr<game::c_ped> style_track_ped = nullptr;
 	inline float        style_initial_ang = 1.f;
 
-	inline auto style_progress(game::c_ped* tgt, float ang) -> float
+	inline auto style_progress(game::remote_ptr<game::c_ped> tgt, float ang) -> float
 	{
 		if (!tgt) { style_track_ped = nullptr; return 0.f; }
 		if (tgt != style_track_ped)
@@ -203,7 +203,7 @@ namespace features::legit::aim_mover
 		style_track_ped = nullptr;
 	}
 
-	inline auto compute_smoothed_dir(uint64_t fpc, const game::vec3& target_dir, game::c_ped* tgt_ped, float dt) -> game::vec3
+	inline auto compute_smoothed_dir(uint64_t fpc, const game::vec3& target_dir, game::remote_ptr<game::c_ped> tgt_ped, float dt) -> game::vec3
 	{
 		auto current = memory::read<game::vec3>(fpc + game::offsets::cam::view_angles_off);
 		float clen = sqrtf(current.x * current.x + current.y * current.y + current.z * current.z);
@@ -245,7 +245,7 @@ namespace features::legit::aim_mover
 	struct target_t
 	{
 		game::vec3   hit;
-		game::c_ped* ped;
+		game::remote_ptr<game::c_ped> ped;
 		bool         valid;
 	};
 
@@ -301,15 +301,15 @@ namespace features::legit::aim_mover
 		return best < 1e30f ? r : bones[skel::BONE_HEAD];
 	}
 
-	inline game::c_ped* locked_target      = nullptr;
+	inline game::remote_ptr<game::c_ped> locked_target      = nullptr;
 	inline uint64_t     sticky_lost_ms     = 0;
 	inline game::vec3   sticky_last_hit    = { 0.f, 0.f, 0.f };
 
 	static constexpr uint64_t STICKY_GRACE_MS = 100;
 
-	inline game::c_ped* dropped_target     = nullptr;
+	inline game::remote_ptr<game::c_ped> dropped_target     = nullptr;
 
-	inline auto is_down(game::c_ped* p) -> bool
+	inline auto is_down(game::remote_ptr<game::c_ped> p) -> bool
 	{
 		constexpr uint32_t RAGDOLL_PHYS_ACTIVATE = 4;
 
@@ -327,7 +327,7 @@ namespace features::legit::aim_mover
 		sticky_last_hit = { 0.f, 0.f, 0.f };
 	}
 
-	inline auto try_resolve_ped(game::c_ped* local, game::c_ped* p, const game::vec3& origin, float fov_x, float fov_y, float weapon_range, target_t& out) -> bool
+	inline auto try_resolve_ped(game::remote_ptr<game::c_ped> local, game::remote_ptr<game::c_ped> p, const game::vec3& origin, float fov_x, float fov_y, float weapon_range, target_t& out) -> bool
 	{
 		if (!p || p == local) return false;
 
@@ -384,7 +384,7 @@ namespace features::legit::aim_mover
 		return true;
 	}
 
-	inline auto find_target(game::c_ped* local, const game::vec3& origin, float fov_x, float fov_y, float weapon_range) -> target_t
+	inline auto find_target(game::remote_ptr<game::c_ped> local, const game::vec3& origin, float fov_x, float fov_y, float weapon_range) -> target_t
 	{
 		const bool     sticky_on = settings::aimbot::sticky();
 		const uint64_t now_ms    = (uint64_t)GetTickCount64();
@@ -450,7 +450,7 @@ namespace features::legit::aim_mover
 
 		for (auto& snap : skel::snapshots())
 		{
-			auto* p = snap.ped;
+			auto p = snap.ped;
 			if (!p || p == local || p == dropped_target) continue;
 
 			const bool have_cache = snap.cache_valid;
@@ -566,7 +566,7 @@ namespace features::legit::aim_mover
 			uint64_t fpc = follow_ped_cam();
 			if (!fpc) continue;
 
-			auto* local = game::entities::local_player();
+			auto local = game::entities::local_player();
 			if (!local) continue;
 
 			if (local_in_vehicle(local))
@@ -583,9 +583,9 @@ namespace features::legit::aim_mover
 
 			float    weapon_range = 0.f;
 			uint32_t weapon_hash  = 0;
-			if (auto* mgr = local->weapon_manager())
-				if (auto* w = mgr->active_weapon())
-					if (auto* wi = w->weapon_info())
+			if (auto mgr = local->weapon_manager())
+				if (auto w = mgr->active_weapon())
+					if (auto wi = w->weapon_info())
 					{
 						weapon_range = wi->weapon_range();
 						weapon_hash  = wi->weapon_hash();

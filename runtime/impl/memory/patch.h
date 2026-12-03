@@ -23,9 +23,8 @@ namespace memory
 			if (!addr || !length || length > max_length) return false;
 			if (addr < 0x10000ull || addr >= 0x00007FFFFFFEFFFFull) return false;
 
-			MEMORY_BASIC_INFORMATION mbi{};
-			SIZE_T ret_len = 0;
-			if (import::call::nt_query_virtual_memory(def::process_handle, (PVOID)addr, 0, &mbi, sizeof(mbi), &ret_len) != 0)
+			ytxw::wow64::MemoryBasicInformation64 mbi{};
+			if (!ytxw::wow64::query(def::process_handle, addr, &mbi))
 				return false;
 			if (mbi.State != MEM_COMMIT) return false;
 
@@ -33,18 +32,14 @@ namespace memory
 			                          | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 			if ((mbi.Protect & exec_mask) == 0) return false;
 
-			uint64_t region_end = (uint64_t)mbi.BaseAddress + mbi.RegionSize;
+			uint64_t region_end = mbi.BaseAddress + mbi.RegionSize;
 			if (addr + length > region_end) return false;
 			return true;
 		}
 
 		inline auto safe_read(uint64_t addr, uint8_t* out, size_t length) -> bool
 		{
-			SIZE_T got = 0;
-			if (import::call::nt_read_virtual_memory(def::process_handle, (PVOID)addr, out, length, &got) != 0)
-				return false;
-
-			return got == length;
+			return ytxw::wow64::read(def::process_handle, addr, out, length, nullptr);
 		}
 
 		inline auto write_raw(uint64_t addr, const uint8_t* bytes, size_t length) -> bool
@@ -52,13 +47,13 @@ namespace memory
 			if (!bytes || !length) return false;
 			if (!is_valid_code(addr, length)) return false;
 
-			PVOID  base     = (PVOID)addr;
-			SIZE_T reg_size = length;
-			ULONG  old_protect = 0;
-			if (import::call::nt_protect_virtual_memory(def::process_handle, &base, &reg_size, PAGE_READWRITE, &old_protect) != 0)
+			uint32_t old_protect = 0;
+			if (!ytxw::wow64::protect(def::process_handle, addr, length,
+					PAGE_READWRITE, &old_protect))
 				return false;
 
-			bool ok = import::call::nt_write_virtual_memory(def::process_handle, (PVOID)addr, (PVOID)bytes, length, nullptr) == 0;
+			bool ok = ytxw::wow64::write(def::process_handle, addr, bytes,
+				length, nullptr);
 
 			if (ok)
 			{
@@ -67,8 +62,8 @@ namespace memory
 				else if (memcmp(check, bytes, length) != 0) ok = false;
 			}
 
-			ULONG tmp = 0;
-			import::call::nt_protect_virtual_memory(def::process_handle, &base, &reg_size, old_protect, &tmp);
+			ytxw::wow64::protect(def::process_handle, addr, length,
+				old_protect, nullptr);
 			return ok;
 		}
 

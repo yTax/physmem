@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 namespace features
 {
@@ -104,7 +104,7 @@ namespace features
 
 			struct snapshot
 			{
-				game::c_vehicle* vehicle;
+				game::remote_ptr<game::c_vehicle> vehicle;
 				uint64_t         skel;
 				uint32_t         indices[WHEEL_COUNT];
 
@@ -166,7 +166,7 @@ namespace features
 					float      mi_health_max { 1000.f };
 					char       mi_name[16] { 0 };
 				};
-				inline std::unordered_map<game::c_vehicle*, writer_cache> cache;
+				inline std::unordered_map<game::remote_ptr<game::c_vehicle>, writer_cache> cache;
 			}
 
 			inline auto snapshots() -> const std::vector<snapshot>&
@@ -265,7 +265,7 @@ namespace features
 					if (block)
 					{
 						buf.resize((size_t)span * 64);
-						if (import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)(ptrs.objects + (uint64_t)lo * 64), buf.data(), buf.size(), nullptr) != 0)
+						if (import::call::nt_read_virtual_memory(memory::def::process_handle, (ptrs.objects + (uint64_t)lo * 64), buf.data(), buf.size(), nullptr) != 0)
 							return false;
 					}
 
@@ -338,7 +338,7 @@ namespace features
 					}
 
 					uint64_t wptrs[12] = {};
-					if (import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)warr, wptrs, (size_t)wn * 8, nullptr) != 0)
+					if (import::call::nt_read_virtual_memory(memory::def::process_handle, warr, wptrs, (size_t)wn * 8, nullptr) != 0)
 						return;
 
 					const bool     is_bike  = (wn == 2);
@@ -359,7 +359,7 @@ namespace features
 					}
 				}
 
-				inline auto build_snapshot(game::c_vehicle* veh, const game::vec3& local_pos, snapshot& out) -> bool
+				inline auto build_snapshot(game::remote_ptr<game::c_vehicle> veh, const game::vec3& local_pos, snapshot& out) -> bool
 				{
 					uint64_t vehp = (uint64_t)veh;
 
@@ -370,7 +370,7 @@ namespace features
 					if (need < 0x1400) need = 0x1400;
 					if (need > sizeof(vbuf)) need = sizeof(vbuf);
 
-					if (import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)vehp, vbuf, need, nullptr) != 0)
+					if (import::call::nt_read_virtual_memory(memory::def::process_handle, vehp, vbuf, need, nullptr) != 0)
 						return false;
 
 					const uint8_t* vb = vbuf;
@@ -482,7 +482,7 @@ namespace features
 							if (mi_need < 0x4A0) mi_need = 0x4A0;
 							if (mi_need > sizeof(mbuf)) mi_need = sizeof(mbuf);
 
-							if (import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)mi, mbuf, mi_need, nullptr) == 0)
+							if (import::call::nt_read_virtual_memory(memory::def::process_handle, mi, mbuf, mi_need, nullptr) == 0)
 							{
 								const uint8_t* mb = mbuf;
 
@@ -579,7 +579,7 @@ namespace features
 					if (entry.driver != driver)
 					{
 						entry.driver        = driver;
-						entry.driver_is_npc = driver ? ((game::c_ped*)driver)->is_npc_by_type() : false;
+						entry.driver_is_npc = driver ? ((game::remote_ptr<game::c_ped>)driver)->is_npc_by_type() : false;
 					}
 					out.driver_is_npc = entry.driver_is_npc;
 
@@ -593,7 +593,7 @@ namespace features
 						if (shader_effect && shader_effect < 0xCCCCCCCCCCCCull)
 						{
 							uint8_t raw[8] = {};
-							if (import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)(shader_effect + 0x150), raw, 8, nullptr) == 0)
+							if (import::call::nt_read_virtual_memory(memory::def::process_handle, (shader_effect + 0x150), raw, 8, nullptr) == 0)
 							{
 								int n = 0;
 								for (int i = 0; i < 8; i++)
@@ -638,7 +638,7 @@ namespace features
 					const auto& vehicles = game::entities::vehicles();
 
 					game::vec3       local_pos {};
-					game::c_vehicle* local_veh = nullptr;
+					game::remote_ptr<game::c_vehicle> local_veh = nullptr;
 					if (local)
 					{
 						local_pos = local->coordinates();
@@ -655,10 +655,10 @@ namespace features
 					out.clear();
 					out.reserve(vehicles.size());
 
-					std::unordered_set<game::c_vehicle*> seen;
+					std::unordered_set<game::remote_ptr<game::c_vehicle>> seen;
 					seen.reserve(vehicles.size());
 
-					for (auto* veh : vehicles)
+					for (auto veh : vehicles)
 					{
 						if (!veh)
 							continue;

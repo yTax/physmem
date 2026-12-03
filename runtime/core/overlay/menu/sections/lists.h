@@ -112,7 +112,7 @@ namespace sections
 			const bool hovered = ImGui::IsItemHovered();
 			const bool held    = ImGui::IsItemActive();
 			const bool clicked = ImGui::IsItemClicked();
-			auto* a = gui->anim_container<grid_anim>(ImGui::GetItemID());
+			auto a = gui->anim_container<grid_anim>(ImGui::GetItemID());
 			ImGui::PopID();
 
 			gui->easing(a->hover, hovered ? 1.f : 0.f, 10.f, static_easing);

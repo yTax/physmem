@@ -802,7 +802,7 @@ bool c_config::deserialize_cloud(const std::string& json, bool keep_current_bind
 				if (label_it == label_by_slug.end() || !bind.is_object()) continue;
 				auto opt_it = options.find(label_it->second);
 				if (opt_it == options.end()) continue;
-				if (auto* cb = std::get_if<checkbox_t>(&opt_it->second); cb && cb->keybind)
+				if (auto cb = std::get_if<checkbox_t>(&opt_it->second); cb && cb->keybind)
 				{
 					if (const Value* key = bind.get("key"); key && key->type == ytxw::json::Type::Number)
 					{
@@ -824,7 +824,7 @@ bool c_config::deserialize_cloud(const std::string& json, bool keep_current_bind
 
 	// Parse every list into temporaries first. A malformed document must fail
 	// before the live friends/enemies/location lists are cleared.
-	auto parse_people = [](const Value* arr, auto* out) -> bool
+	auto parse_people = [](const Value* arr, auto out) -> bool
 	{
 		if (!arr) return true;
 		if (!arr->is_array()) return false;

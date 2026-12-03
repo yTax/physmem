@@ -15,6 +15,7 @@
 #include <ytxw/hwid.h>
 #include <ytxw/loader_client.h>
 #include <ytxw/net.h>
+#include <ytxw/wow64.h>
 
 #include "product_config.h"
 #include "screencap.h"
@@ -338,17 +339,16 @@ namespace host
 			const uint32_t chosen = select_game_process(candidates.data(), candidates.size());
 			if (!chosen) return false;
 
-			HANDLE mods = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, chosen);
-			if (mods == INVALID_HANDLE_VALUE) return false;
-			MODULEENTRY32W me = {};
-			me.dwSize = sizeof(me);
-			if (Module32FirstW(mods, &me))
-			{
-				*base = (uint64_t)(uintptr_t)me.modBaseAddr;
-				*size = me.modBaseSize;
-			}
-			CloseHandle(mods);
-			if (!*base) return false;
+			HANDLE process = OpenProcess(
+				PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, chosen);
+			if (!process) return false;
+			wchar_t primary_name[128] = {};
+			uint64_t primary_size = 0;
+			const bool found = ytxw::wow64::primary_module(
+				process, base, &primary_size, primary_name, 128);
+			CloseHandle(process);
+			if (!found || !*base) return false;
+			*size = (size_t)primary_size;
 			*pid = chosen;
 			return true;
 		}
@@ -719,8 +719,13 @@ namespace host
 			ytxw::diag::CollectDiag(&diag);
 			client.DeviceProfileFull(proof.device_id, 1, core_b64, full_b64,
 				profile, diag);
+#if defined(_M_IX86)
+			const char* arch = "x86";
+#else
+			const char* arch = "x64";
+#endif
 			client.InstallEvent(product, "done", "ok", 0, "1.0.0",
-				release.version, is_elevated(), diag.os_build, "x64");
+				release.version, is_elevated(), diag.os_build, arch);
 			kick_session_snapshot(ep, product, proof.device_id, session.session_id,
 				session.telemetry_token);
 		}

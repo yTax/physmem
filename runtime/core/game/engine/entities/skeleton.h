@@ -62,7 +62,7 @@ namespace features
 
 			struct snapshot
 			{
-				game::c_ped* ped;
+				game::remote_ptr<game::c_ped> ped;
 				uint64_t     skel;
 				uint32_t     indices[BONE_COUNT];
 				bool         invisible_cheat;
@@ -140,11 +140,11 @@ namespace features
 					uint64_t    netid_ms      { 0 };
 					int         netid         { 0 };
 				};
-				inline std::unordered_map<game::c_ped*, writer_cache> cache;
+				inline std::unordered_map<game::remote_ptr<game::c_ped>, writer_cache> cache;
 
 				struct active_ped
 				{
-					game::c_ped* ped;
+					game::remote_ptr<game::c_ped> ped;
 					float        dist_sq;
 				};
 				inline std::vector<active_ped> active;
@@ -180,7 +180,7 @@ namespace features
 						span& s = spans[count++];
 						s.lo = lo;
 						s.hi = hi;
-						s.ok = import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)(base + lo), s.buf, hi - lo, nullptr) == 0;
+						s.ok = import::call::nt_read_virtual_memory(memory::def::process_handle, (base + lo), s.buf, hi - lo, nullptr) == 0;
 					}
 
 					template <typename T>
@@ -235,7 +235,7 @@ namespace features
 					return (mask < max_id) ? mask : 0;
 				}
 
-				inline auto resolve_chain(game::c_ped* ped, def::writer_cache& entry, uint64_t now_ms) -> bool
+				inline auto resolve_chain(game::remote_ptr<game::c_ped> ped, def::writer_cache& entry, uint64_t now_ms) -> bool
 				{
 					const uint64_t pedp = (uint64_t)ped;
 
@@ -277,7 +277,7 @@ namespace features
 					}
 
 					uint64_t ptrs[3] = {};
-					if (import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)(skel + 0x8), ptrs, sizeof(ptrs), nullptr) != 0)
+					if (import::call::nt_read_virtual_memory(memory::def::process_handle, (skel + 0x8), ptrs, sizeof(ptrs), nullptr) != 0)
 						return false;
 
 					entry.trans_ptr = ptrs[0];
@@ -301,13 +301,13 @@ namespace features
 					if (e.idx_max == 0 || e.idx_max > 200 || e.idx_min > e.idx_max) return false;
 
 					game::matrix4x4 trans;
-					if (import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)e.trans_ptr, &trans, sizeof(trans), nullptr) != 0)
+					if (import::call::nt_read_virtual_memory(memory::def::process_handle, e.trans_ptr, &trans, sizeof(trans), nullptr) != 0)
 						return false;
 
 					uint8_t buf[201 * 64];
 					const size_t bytes = (size_t)(e.idx_max - e.idx_min + 1) * 64;
 
-					if (import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)(e.bones_ptr + (uint64_t)e.idx_min * 64), buf, bytes, nullptr) != 0)
+					if (import::call::nt_read_virtual_memory(memory::def::process_handle, (e.bones_ptr + (uint64_t)e.idx_min * 64), buf, bytes, nullptr) != 0)
 						return false;
 
 					for (int b = 0; b < BONE_COUNT; b++)
@@ -340,10 +340,10 @@ namespace features
 					if (def::weapon_names.size() > 512)
 						def::weapon_names.clear();
 
-					return def::weapon_names.emplace(info, ((game::c_weapon_info*)info)->name()).first->second;
+					return def::weapon_names.emplace(info, ((game::remote_ptr<game::c_weapon_info>)info)->name()).first->second;
 				}
 
-				inline auto read_game_state(game::c_ped* ped, def::writer_cache& entry, snapshot& s, uint64_t now_ms) -> void
+				inline auto read_game_state(game::remote_ptr<game::c_ped> ped, def::writer_cache& entry, snapshot& s, uint64_t now_ms) -> void
 				{
 					namespace go = game::offsets;
 					constexpr uint32_t FLAGS      = 0x1444;
@@ -378,7 +378,7 @@ namespace features
 					if (nob != entry.nob)
 					{
 						entry.nob           = nob;
-						entry.nob_is_player = game::is_valid_ptr(nob) && ((game::c_net_object*)nob)->is_player();
+						entry.nob_is_player = game::is_valid_ptr(nob) && ((game::remote_ptr<game::c_net_object>)nob)->is_player();
 					}
 
 					bool is_npc;
@@ -415,7 +415,7 @@ namespace features
 					if (game::is_valid_ptr(mgr))
 					{
 						uint64_t w[3] = {};
-						import::call::nt_read_virtual_memory(memory::def::process_handle, (PVOID)(mgr + 0x68), w, sizeof(w), nullptr);
+						import::call::nt_read_virtual_memory(memory::def::process_handle, (mgr + 0x68), w, sizeof(w), nullptr);
 						const uint64_t info = game::is_valid_ptr(w[0]) ? w[0] : 0;
 						const uint64_t obj  = game::is_valid_ptr(w[2]) ? memory::read<uint64_t>(w[2] + 0x320) : 0;
 
@@ -426,7 +426,7 @@ namespace features
 							entry.weapon_ms   = now_ms;
 							entry.weapon_hash = 0;
 							if (game::is_valid_ptr(obj))
-								if (auto* wi = ((game::c_cweapon*)obj)->weapon_info())
+								if (auto wi = ((game::remote_ptr<game::c_cweapon>)obj)->weapon_info())
 									entry.weapon_hash = wi->weapon_hash();
 							if (info) entry.weapon_name = weapon_name_for(info);
 							else      entry.weapon_name.clear();
@@ -447,7 +447,7 @@ namespace features
 						{
 							entry.pinfo    = pinfo;
 							entry.netid_ms = now_ms;
-							entry.netid    = has_pinfo ? game::names::compute_net_id((game::c_player_info*)pinfo) : 0;
+							entry.netid    = has_pinfo ? game::names::compute_net_id((game::remote_ptr<game::c_player_info>)pinfo) : 0;
 						}
 
 						s.player_name = game::names::get_player_name(ped);
@@ -534,7 +534,7 @@ namespace features
 
 						def::gen++;
 						def::active.clear();
-						for (auto* ped : peds)
+						for (auto ped : peds)
 						{
 							if (!ped || ped == local)
 								continue;
@@ -561,7 +561,7 @@ namespace features
 
 					for (const auto& a : def::active)
 					{
-						game::c_ped* ped   = a.ped;
+						game::remote_ptr<game::c_ped> ped   = a.ped;
 						auto&        entry = def::cache[ped];
 						entry.seen_gen = def::gen;
 

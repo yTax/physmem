@@ -48,6 +48,7 @@
 #include <impl/security/string_crt/xor_value.h>
 
 #include <ytxw/seed_xor.h>
+#include <ytxw/wow64.h>
 
 #include <impl/security/call_stack/callstack.h>
 #include <impl/security/call_stack/lazy.h>
@@ -94,7 +95,7 @@ namespace fivem
 
 	namespace cache
 	{
-		inline auto local_player() -> game::c_ped* { return game::entities::local_player(); }
+		inline auto local_player() -> game::remote_ptr<game::c_ped> { return game::entities::local_player(); }
 	}
 }
 

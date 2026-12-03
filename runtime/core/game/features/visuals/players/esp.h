@@ -44,7 +44,7 @@ namespace features
 
 					game::vec3 local_coords { 0, 0, 0 };
 					bool       have_local = false;
-					if (auto* local = game::entities::local_player())
+					if (auto local = game::entities::local_player())
 					{
 						local_coords = local->coordinates();
 						have_local   = true;
@@ -135,9 +135,9 @@ namespace features
 							draw_snap_live.has_anti_hs      = snap.ped->has_anti_hs();
 							draw_snap_live.has_ghost        = snap.ped->has_ghost();
 							draw_snap_live.weapon_hash      = 0;
-							if (auto* mgr = snap.ped->weapon_manager())
-								if (auto* w = mgr->active_weapon())
-									if (auto* wi = w->weapon_info())
+							if (auto mgr = snap.ped->weapon_manager())
+								if (auto w = mgr->active_weapon())
+									if (auto wi = w->weapon_info())
 										draw_snap_live.weapon_hash = wi->weapon_hash();
 							draw_snap_live.weapon_name = snap.ped->weapon_name();
 							draw_snap_live.player_name = pn_ref;

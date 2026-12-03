@@ -196,7 +196,7 @@ void c_config::init_config()
         add_option<slider_int_t>  ("Max FPS",                      240, 60, 300, "%d");
 
         add_option<checkbox_t>    ("Menu Key",                     false, false);
-        if (auto* c = std::get_if<checkbox_t>(&options["Menu Key"]))
+        if (auto c = std::get_if<checkbox_t>(&options["Menu Key"]))
             if (c->key_data.key == 0)
                 c->key_data.key = ImGuiKey_MouseMiddle;
 
@@ -316,7 +316,7 @@ void process_checkbox_keybind(checkbox_t& widget)
 
 void c_config::process_keybinds()
 {
-    for (auto* cb : keybound_boxes)
+    for (auto cb : keybound_boxes)
     {
         if (!cb || !cb->keybind) continue;
 
@@ -331,7 +331,7 @@ void c_config::process_keybinds()
     for (const auto& a : action_keybinds)
     {
         if (!a.fire) continue;
-        auto* c = cfg->fill<checkbox_t>(a.config_key);
+        auto c = cfg->fill<checkbox_t>(a.config_key);
         if (!c || c->key_data.key == 0) continue;
         if (ImGui::IsKeyPressed((ImGuiKey)c->key_data.key, false))
             a.fire();

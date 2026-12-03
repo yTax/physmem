@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 namespace game
 {
@@ -13,7 +13,7 @@ namespace game
 			inline std::unordered_map<int, std::string>          net_id_cache;
 			inline std::mutex                                    net_id_mutex;
 
-			inline std::unordered_map<game::c_ped*, std::string> ped_cache;
+			inline std::unordered_map<game::remote_ptr<game::c_ped>, std::string> ped_cache;
 			inline std::shared_mutex                             ped_mutex;
 		}
 
@@ -52,17 +52,17 @@ namespace game
 			return h;
 		}
 
-		inline auto compute_net_id(game::c_player_info* info) -> int
+		inline auto compute_net_id(game::remote_ptr<game::c_player_info> info) -> int
 		{
 			uint64_t peer = info->peer_address();
 			uint32_t local_ip = memory::read<uint32_t>(peer + 176);
 			return (int)((local_ip & 0xFFFF) ^ 0xFEED);
 		}
 
-		inline auto netid_from_ped(game::c_ped* ped) -> int
+		inline auto netid_from_ped(game::remote_ptr<game::c_ped> ped) -> int
 		{
 			if (!ped) return 0;
-			auto* info = ped->player_info();
+			auto info = ped->player_info();
 			if (!info) return 0;
 			return compute_net_id(info);
 		}
@@ -119,12 +119,12 @@ namespace game
 			return result;
 		}
 
-		inline auto resolve_ped(game::c_ped* ped, bool& out_resolved) -> std::string
+		inline auto resolve_ped(game::remote_ptr<game::c_ped> ped, bool& out_resolved) -> std::string
 		{
 			out_resolved = false;
 			if (!ped) return {};
 
-			game::c_player_info* info = ped->player_info();
+			game::remote_ptr<game::c_player_info> info = ped->player_info();
 			if (!info) return xor_a("NPC");
 
 			resolve_once();
@@ -156,7 +156,7 @@ namespace game
 			return name;
 		}
 
-		inline auto get_player_name(game::c_ped* ped) -> std::string
+		inline auto get_player_name(game::remote_ptr<game::c_ped> ped) -> std::string
 		{
 			if (!ped) return {};
 
@@ -180,10 +180,10 @@ namespace game
 
 				const auto& peds = game::entities::peds();
 
-				std::unordered_set<game::c_ped*> seen;
+				std::unordered_set<game::remote_ptr<game::c_ped>> seen;
 				seen.reserve(peds.size());
 
-				for (auto* ped : peds)
+				for (auto ped : peds)
 				{
 					if (!ped) continue;
 					seen.insert(ped);

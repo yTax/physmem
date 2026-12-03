@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 namespace overlay
 {
@@ -62,7 +62,7 @@ namespace overlay
 			if (position.x < 0 || position.y < 0 || position.x + font_size.x > screen_width || position.y + font_size.y > screen_height)
 				return;
 
-			auto* dl = ImGui::GetBackgroundDrawList();
+			auto dl = ImGui::GetBackgroundDrawList();
 
 			if (outlined)
 			{

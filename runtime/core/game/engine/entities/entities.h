@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 namespace game
 {
@@ -8,17 +8,17 @@ namespace game
 		{
 			constexpr int RING = 4;
 
-			inline std::vector<c_ped*>     peds_buffer[RING];
-			inline std::vector<c_vehicle*> vehicles_buffer[RING];
+			inline std::vector<remote_ptr<c_ped>>     peds_buffer[RING];
+			inline std::vector<remote_ptr<c_vehicle>> vehicles_buffer[RING];
 
 			inline std::atomic<int>    peds_front     { 0 };
 			inline std::atomic<int>    vehicles_front { 0 };
-			inline std::atomic<c_ped*> local_player   { nullptr };
+			inline std::atomic<remote_ptr<c_ped>> local_player   { nullptr };
 		}
 
-		inline auto peds()         -> const std::vector<c_ped*>&     { return def::peds_buffer[def::peds_front.load(std::memory_order_acquire)]; }
-		inline auto vehicles()     -> const std::vector<c_vehicle*>& { return def::vehicles_buffer[def::vehicles_front.load(std::memory_order_acquire)]; }
-		inline auto local_player() -> c_ped*                         { return def::local_player.load(std::memory_order_acquire); }
+		inline auto peds()         -> const std::vector<remote_ptr<c_ped>>&     { return def::peds_buffer[def::peds_front.load(std::memory_order_acquire)]; }
+		inline auto vehicles()     -> const std::vector<remote_ptr<c_vehicle>>& { return def::vehicles_buffer[def::vehicles_front.load(std::memory_order_acquire)]; }
+		inline auto local_player() -> remote_ptr<c_ped>                         { return def::local_player.load(std::memory_order_acquire); }
 
 		namespace impl
 		{
@@ -27,7 +27,7 @@ namespace game
 
 			inline auto tick_local_player() -> void
 			{
-				auto world = (c_world*)memory::read<uint64_t>(game::offsets::world);
+				auto world = (remote_ptr<c_world>)memory::read<uint64_t>(game::offsets::world);
 				if (!world)
 					return;
 
@@ -42,7 +42,7 @@ namespace game
 
 				entities_last_tick_ms.store(now, std::memory_order_relaxed);
 
-				auto replay = (c_replay_interface*)memory::read<uint64_t>(game::offsets::replay_interface);
+				auto replay = (remote_ptr<c_replay_interface>)memory::read<uint64_t>(game::offsets::replay_interface);
 				if (!replay)
 					return;
 
@@ -76,7 +76,7 @@ namespace game
 
 				vehicles_last_tick_ms.store(now, std::memory_order_relaxed);
 
-				auto replay = (c_replay_interface*)memory::read<uint64_t>(game::offsets::replay_interface);
+				auto replay = (remote_ptr<c_replay_interface>)memory::read<uint64_t>(game::offsets::replay_interface);
 				if (!replay)
 					return;
 

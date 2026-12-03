@@ -94,7 +94,7 @@ namespace features::legit::silent_aim::aim_spoof
 
 	inline auto write_target(uint64_t local, uint64_t target) -> void
 	{
-		auto* pi = ((game::c_ped*)local)->player_info();
+		auto pi = ((game::remote_ptr<game::c_ped>)local)->player_info();
 		if (!pi) return;
 		const uint64_t addr = (uint64_t)pi + game::offsets::ped::aim_target;
 		if (memory::read<uint64_t>(addr) != target) memory::write<uint64_t>(addr, target);

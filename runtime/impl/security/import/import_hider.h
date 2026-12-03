@@ -574,46 +574,83 @@ namespace import
 			return defines::f_create_file_a(lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
 		}
 
-		LONG nt_read_virtual_memory(HANDLE ProcessHandle, PVOID BaseAddress, PVOID Buffer, SIZE_T NumberOfBytesToRead, PSIZE_T NumberOfBytesRead)
+		LONG nt_read_virtual_memory(HANDLE ProcessHandle, uint64_t BaseAddress, PVOID Buffer, SIZE_T NumberOfBytesToRead, PSIZE_T NumberOfBytesRead)
 		{
 			spoof_func;
 
-			return defines::f_nt_read_virtual_memory(ProcessHandle, BaseAddress, Buffer, NumberOfBytesToRead, NumberOfBytesRead);
+			size_t got = 0;
+			const bool ok = ytxw::wow64::read(ProcessHandle, BaseAddress, Buffer,
+				NumberOfBytesToRead, &got);
+			if (NumberOfBytesRead) *NumberOfBytesRead = got;
+			return ok ? 0 : (LONG)0xC0000001;
 		}
 
-		LONG nt_write_virtual_memory(HANDLE ProcessHandle, PVOID BaseAddress, PVOID Buffer, SIZE_T NumberOfBytesToWrite, PSIZE_T NumberOfBytesWritten)
+		LONG nt_write_virtual_memory(HANDLE ProcessHandle, uint64_t BaseAddress, const void* Buffer, SIZE_T NumberOfBytesToWrite, PSIZE_T NumberOfBytesWritten)
 		{
 			spoof_func;
 
-			return defines::f_nt_write_virtual_memory(ProcessHandle, BaseAddress, Buffer, NumberOfBytesToWrite, NumberOfBytesWritten);
+			size_t put = 0;
+			const bool ok = ytxw::wow64::write(ProcessHandle, BaseAddress, Buffer,
+				NumberOfBytesToWrite, &put);
+			if (NumberOfBytesWritten) *NumberOfBytesWritten = put;
+			return ok ? 0 : (LONG)0xC0000001;
 		}
 
-		LONG nt_protect_virtual_memory(HANDLE ProcessHandle, PVOID* BaseAddress, PSIZE_T NumberOfBytesToProtect, ULONG NewAccessProtection, PULONG OldAccessProtection)
+		LONG nt_protect_virtual_memory(HANDLE ProcessHandle, uint64_t BaseAddress, SIZE_T NumberOfBytesToProtect, ULONG NewAccessProtection, PULONG OldAccessProtection)
 		{
 			spoof_func;
 
-			return defines::f_nt_protect_virtual_memory(ProcessHandle, BaseAddress, NumberOfBytesToProtect, NewAccessProtection, OldAccessProtection);
+			uint32_t old = 0;
+			const bool ok = ytxw::wow64::protect(ProcessHandle, BaseAddress,
+				NumberOfBytesToProtect, NewAccessProtection, &old);
+			if (OldAccessProtection) *OldAccessProtection = old;
+			return ok ? 0 : (LONG)0xC0000001;
 		}
 
-		LONG nt_query_virtual_memory(HANDLE ProcessHandle, PVOID BaseAddress, ULONG MemoryInformationClass, PVOID MemoryInformation, SIZE_T MemoryInformationLength, PSIZE_T ReturnLength)
+		LONG nt_query_virtual_memory(HANDLE ProcessHandle, uint64_t BaseAddress, ULONG MemoryInformationClass, PVOID MemoryInformation, SIZE_T MemoryInformationLength, PSIZE_T ReturnLength)
 		{
 			spoof_func;
 
-			return defines::f_nt_query_virtual_memory(ProcessHandle, BaseAddress, MemoryInformationClass, MemoryInformation, MemoryInformationLength, ReturnLength);
+			if (MemoryInformationClass == 0 &&
+				MemoryInformationLength >= sizeof(ytxw::wow64::MemoryBasicInformation64))
+			{
+				ytxw::wow64::MemoryBasicInformation64 info{};
+				if (!ytxw::wow64::query(ProcessHandle, BaseAddress, &info))
+					return (LONG)0xC0000001;
+				memcpy(MemoryInformation, &info, sizeof(info));
+				if (ReturnLength) *ReturnLength = sizeof(info);
+				return 0;
+			}
+
+			size_t ret = 0;
+			const bool ok = ytxw::wow64::query_information(ProcessHandle,
+				MemoryInformationClass, MemoryInformation, MemoryInformationLength,
+				&ret);
+			if (ReturnLength) *ReturnLength = ret;
+			return ok ? 0 : (LONG)0xC0000001;
 		}
 
-		LONG nt_allocate_virtual_memory(HANDLE ProcessHandle, PVOID* BaseAddress, ULONG_PTR ZeroBits, PSIZE_T RegionSize, ULONG AllocationType, ULONG Protect)
+		LONG nt_allocate_virtual_memory(HANDLE ProcessHandle, uint64_t* BaseAddress, ULONG_PTR ZeroBits, PSIZE_T RegionSize, ULONG AllocationType, ULONG Protect)
 		{
 			spoof_func;
 
-			return defines::f_nt_allocate_virtual_memory(ProcessHandle, BaseAddress, ZeroBits, RegionSize, AllocationType, Protect);
+			(void)ZeroBits;
+			(void)AllocationType;
+			uint64_t base = BaseAddress ? *BaseAddress : 0;
+			if (!ytxw::wow64::allocate(ProcessHandle, &base, *RegionSize, Protect))
+				return (LONG)0xC0000001;
+			if (BaseAddress) *BaseAddress = base;
+			return 0;
 		}
 
-		LONG nt_free_virtual_memory(HANDLE ProcessHandle, PVOID* BaseAddress, PSIZE_T RegionSize, ULONG FreeType)
+		LONG nt_free_virtual_memory(HANDLE ProcessHandle, uint64_t* BaseAddress, PSIZE_T RegionSize, ULONG FreeType)
 		{
 			spoof_func;
 
-			return defines::f_nt_free_virtual_memory(ProcessHandle, BaseAddress, RegionSize, FreeType);
+			if (!BaseAddress) return (LONG)0xC0000001;
+			const bool ok = ytxw::wow64::release(ProcessHandle, *BaseAddress,
+				RegionSize ? *RegionSize : 0);
+			return ok ? 0 : (LONG)0xC0000001;
 		}
 
 		BOOL module32_first_w(HANDLE hSnapshot, LPMODULEENTRY32W lpme)

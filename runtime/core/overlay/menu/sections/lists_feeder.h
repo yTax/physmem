@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <core/overlay/menu/sections/lists_data.h>
 
@@ -16,7 +16,7 @@ namespace lists_data
 			if (now - last_tick_ms.load(std::memory_order_relaxed) < 200) return;
 			last_tick_ms.store(now, std::memory_order_relaxed);
 
-			auto*       local      = game::entities::local_player();
+			auto local      = game::entities::local_player();
 				game::vec3  local_pos  = local ? local->coordinates() : game::vec3{ 0, 0, 0 };
 				const bool  have_local = local != nullptr;
 
@@ -24,7 +24,7 @@ namespace lists_data
 				rows.reserve(64);
 
 				const auto& peds = game::entities::peds();
-				for (auto* ped : peds)
+				for (auto ped : peds)
 				{
 					if (!ped || ped == local) continue;
 					if (ped->is_npc_by_type()) continue;

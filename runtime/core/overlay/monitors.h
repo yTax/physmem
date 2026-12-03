@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -33,7 +33,7 @@ namespace overlay
 
 		inline BOOL CALLBACK enum_cb(HMONITOR hMon, HDC, LPRECT, LPARAM lp)
 		{
-			auto* out = reinterpret_cast<std::vector<info_t>*>(lp);
+			auto out = reinterpret_cast<std::vector<info_t>*>(lp);
 
 			MONITORINFOEXA mi{};
 			mi.cbSize = sizeof(mi);

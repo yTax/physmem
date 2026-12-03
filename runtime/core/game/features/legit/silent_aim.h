@@ -187,8 +187,8 @@ namespace skel = features::visuals::skeleton;
 	namespace whl  = features::visuals::wheels;
 	namespace pred = features::legit::prediction;
 
-	inline game::c_ped* locked_target = nullptr;
-	inline game::c_ped* last_target_ped = nullptr;
+	inline game::remote_ptr<game::c_ped> locked_target = nullptr;
+	inline game::remote_ptr<game::c_ped> last_target_ped = nullptr;
 
 	struct lead_t
 	{
@@ -282,13 +282,13 @@ namespace skel = features::visuals::skeleton;
 		return in_fov(sp, screen_center(), engine::fov_x(), engine::fov_y(), dist_sq);
 	}
 
-	inline auto current_vehicle(game::c_ped* ped) -> game::c_vehicle*
+	inline auto current_vehicle(game::remote_ptr<game::c_ped> ped) -> game::remote_ptr<game::c_vehicle>
 	{
 		if (!ped || !ped->get_ped_config_flag(pred::CONFIG_FLAG_IN_VEHICLE)) return nullptr;
 		return ped->my_vehicle();
 	}
 
-	inline auto wheel_slot_health(game::c_vehicle* veh, float out[whl::WHEEL_COUNT]) -> void
+	inline auto wheel_slot_health(game::remote_ptr<game::c_vehicle> veh, float out[whl::WHEEL_COUNT]) -> void
 	{
 		for (int i = 0; i < whl::WHEEL_COUNT; i++) out[i] = -1.f;
 		uint32_t wn = veh->wheel_count();
@@ -296,7 +296,7 @@ namespace skel = features::visuals::skeleton;
 		if (wn > 12) wn = 12;
 		for (uint32_t i = 0; i < wn; i++)
 		{
-			auto* w = veh->wheel(i); if (!w) continue;
+			auto w = veh->wheel(i); if (!w) continue;
 			int slot;
 			switch (w->hierarchy_id())
 			{
@@ -316,7 +316,7 @@ namespace skel = features::visuals::skeleton;
 		}
 	}
 
-	inline auto closest_wheel(game::c_vehicle* veh, float& score) -> game::vec3
+	inline auto closest_wheel(game::remote_ptr<game::c_vehicle> veh, float& score) -> game::vec3
 	{
 		score = 1e30f;
 		if (!veh) return {};
@@ -330,7 +330,7 @@ namespace skel = features::visuals::skeleton;
 		if (!whl::impl::compute_wheels_world(found->skel, found->indices, wpos, wpres)) return {};
 
 		float radius = 0.35f;
-		if (auto* mi = veh->model_info()) { float r = mi->wheel_radius(); if (r > 0.05f && r < 2.0f) radius = r; }
+		if (auto mi = veh->model_info()) { float r = mi->wheel_radius(); if (r > 0.05f && r < 2.0f) radius = r; }
 		float zoff = radius * 0.7f;
 
 		float health[whl::WHEEL_COUNT];
@@ -353,7 +353,7 @@ namespace skel = features::visuals::skeleton;
 	}
 
 
-	inline auto best_screen_dist(game::c_ped* ped, const skel::snapshot& snap, int hitbox, const ImVec2& c, float fx, float fy, bool wheels) -> float
+	inline auto best_screen_dist(game::remote_ptr<game::c_ped> ped, const skel::snapshot& snap, int hitbox, const ImVec2& c, float fx, float fy, bool wheels) -> float
 	{
 		float best = 1e30f;
 
@@ -368,7 +368,7 @@ namespace skel = features::visuals::skeleton;
 		}
 
 		if (!wheels) return best;
-		auto* veh = current_vehicle(ped); if (!veh) return best;
+		auto veh = current_vehicle(ped); if (!veh) return best;
 
 		const whl::snapshot* vs = nullptr;
 		for (auto& s : whl::snapshots()) if (s.vehicle == veh) { vs = &s; break; }
@@ -389,7 +389,7 @@ namespace skel = features::visuals::skeleton;
 		return best;
 	}
 
-	inline auto find_target(game::c_ped* local, const game::vec3& lpos, float weapon_range) -> const skel::snapshot*
+	inline auto find_target(game::remote_ptr<game::c_ped> local, const game::vec3& lpos, float weapon_range) -> const skel::snapshot*
 	{
 		const float fx = engine::fov_x();
 		const float fy = engine::fov_y();
@@ -408,7 +408,7 @@ namespace skel = features::visuals::skeleton;
 
 		for (auto& snap : skel::snapshots())
 		{
-			auto* p = snap.ped;
+			auto p = snap.ped;
 			if (!p || p == local) continue;
 			if (!snap.bones_valid) continue;
 
@@ -445,7 +445,7 @@ namespace skel = features::visuals::skeleton;
 		return best;
 	}
 
-	inline auto locked_still_valid(game::c_ped* lp, float weapon_range) -> const skel::snapshot*
+	inline auto locked_still_valid(game::remote_ptr<game::c_ped> lp, float weapon_range) -> const skel::snapshot*
 	{
 		if (!lp) return nullptr;
 
@@ -457,7 +457,7 @@ namespace skel = features::visuals::skeleton;
 		if (is_dead) return nullptr;
 		if (!engine::target_dead() && snap->cache_valid && skel::is_down(*snap)) return nullptr;
 
-		auto* local = game::entities::local_player();
+		auto local = game::entities::local_player();
 		if (!local) return nullptr;
 
 		const game::vec3& pp = snap->cache_valid ? snap->coordinates : snap->bones_world[skel::BONE_PELVIS];
@@ -477,15 +477,15 @@ namespace skel = features::visuals::skeleton;
 		return snap;
 	}
 
-	inline auto compute_target(game::c_ped* local, const game::vec3& lpos, game::vec3& out,
-		game::c_ped** out_ped, uint32_t* out_bone_idx, lead_t* out_lead) -> bool
+	inline auto compute_target(game::remote_ptr<game::c_ped> local, const game::vec3& lpos, game::vec3& out,
+		game::remote_ptr<game::c_ped>* out_ped, uint32_t* out_bone_idx, lead_t* out_lead) -> bool
 	{
 		if (out_ped)      *out_ped      = nullptr;
 		if (out_bone_idx) *out_bone_idx = 0;
 		if (out_lead)     *out_lead     = {};
 
 		static uint64_t     weapon_ms    = 0;
-		static game::c_ped* weapon_owner = nullptr;
+		static game::remote_ptr<game::c_ped> weapon_owner = nullptr;
 		static float        cached_speed = 0.f;
 		static float        cached_range = 0.f;
 
@@ -496,9 +496,9 @@ namespace skel = features::visuals::skeleton;
 			weapon_owner = local;
 			cached_speed = 0.f;
 			cached_range = 0.f;
-			if (auto* mgr = local->weapon_manager())
-				if (auto* w = mgr->active_weapon())
-					if (auto* wi = w->weapon_info())
+			if (auto mgr = local->weapon_manager())
+				if (auto w = mgr->active_weapon())
+					if (auto wi = w->weapon_info())
 					{
 						cached_range = wi->weapon_range();
 						cached_speed = pred::bullet_speed(w, wi);
@@ -528,7 +528,7 @@ namespace skel = features::visuals::skeleton;
 		game::vec3 wheel_hit{}, hit{};
 		float wheel_score = 1e30f;
 		if (wheels_on)
-			if (auto* veh = current_vehicle(target->ped))
+			if (auto veh = current_vehicle(target->ped))
 				wheel_hit = closest_wheel(veh, wheel_score);
 		bool wheel_ok = wheel_hit.x != 0.f || wheel_hit.y != 0.f || wheel_hit.z != 0.f;
 
@@ -565,7 +565,7 @@ namespace skel = features::visuals::skeleton;
 
 		if (engine::prediction() && !settings::silent::magic_bullet() && bullet_speed > 0.f)
 		{
-			static game::c_ped*                          motion_ped = nullptr;
+			static game::remote_ptr<game::c_ped>                          motion_ped = nullptr;
 			static std::chrono::steady_clock::time_point motion_at {};
 			static game::vec3                            motion_vel {};
 			static pred::frame_t                         motion_frame {};
@@ -723,7 +723,7 @@ namespace skel = features::visuals::skeleton;
 		return true;
 	}
 
-	inline auto push_spoof_target(game::c_ped* local, game::c_ped* ped, uint64_t now) -> void
+	inline auto push_spoof_target(game::remote_ptr<game::c_ped> local, game::remote_ptr<game::c_ped> ped, uint64_t now) -> void
 	{
 		aim_spoof::set_target((uint64_t)local, (uint64_t)ped, now);
 		spoof_target_ped = (uint64_t)ped;
@@ -755,7 +755,7 @@ namespace skel = features::visuals::skeleton;
 
 	inline auto grace_alive(uint64_t packed) -> bool
 	{
-		auto* ped = (game::c_ped*)(packed & ctx::PED_MASK);
+		auto ped = (game::remote_ptr<game::c_ped>)(packed & ctx::PED_MASK);
 		for (auto& s : skel::snapshots())
 		{
 			if (s.ped != ped) continue;
@@ -811,10 +811,10 @@ namespace skel = features::visuals::skeleton;
 		bool         miss       = false;
 		game::vec3   fp{};
 		lead_t       lead{};
-		game::c_ped* target_ped = nullptr;
+		game::remote_ptr<game::c_ped> target_ped = nullptr;
 		uint32_t     bone_idx   = 0;
 
-		game::c_ped* lp = game::entities::local_player();
+		game::remote_ptr<game::c_ped> lp = game::entities::local_player();
 		if (lp)
 		{
 			int mc = engine::miss_chance();

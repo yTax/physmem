@@ -64,7 +64,7 @@ namespace features
 					cache::cam_yaw = atan2f(d.x, d.y);
 				}
 
-				inline auto collect(game::c_ped* local) -> void
+				inline auto collect(game::remote_ptr<game::c_ped> local) -> void
 				{
 					const uint64_t now = (uint64_t)GetTickCount64();
 					if (now - cache::collect_ms < def::COLLECT_MS) return;
@@ -80,7 +80,7 @@ namespace features
 					const float      max_sq    = (range * 2.f) * (range * 2.f);
 
 					cache::blips.clear();
-					for (auto* p : game::entities::peds())
+					for (auto p : game::entities::peds())
 					{
 						if (!p || p == local) continue;
 
@@ -148,7 +148,7 @@ namespace features
 				{
 					if (!settings::radar::enabled()) return;
 
-					auto* local = game::entities::local_player();
+					auto local = game::entities::local_player();
 					if (!local) return;
 
 					collect(local);

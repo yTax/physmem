@@ -1,4 +1,4 @@
-﻿#ifndef LAZY_IMPORTER_HPP
+#ifndef LAZY_IMPORTER_HPP
 #define LAZY_IMPORTER_HPP
 
 #include <ytxw/mapper.h>
@@ -420,10 +420,10 @@ namespace li {
 
             LAZY_IMPORTER_FORCEINLINE const char* address(size_type index) const noexcept
             {
-                const auto* const rva_table =
+                const auto const rva_table =
                     reinterpret_cast<const unsigned long*>(_base + _ied->AddressOfFunctions);
 
-                const auto* const ord_table = reinterpret_cast<const unsigned short*>(
+                const auto const ord_table = reinterpret_cast<const unsigned short*>(
                     _base + _ied->AddressOfNameOrdinals);
 
                 return _base + rva_table[ord_table[index]];

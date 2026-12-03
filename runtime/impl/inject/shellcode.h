@@ -6,11 +6,10 @@ namespace inject
 	{
 		inline auto alloc_remote(size_t size, DWORD protect = PAGE_READWRITE) -> uint64_t
 		{
-			PVOID  base = nullptr;
-			SIZE_T sz   = size;
-			if (import::call::nt_allocate_virtual_memory(memory::def::process_handle, &base, 0, &sz, MEM_COMMIT | MEM_RESERVE, protect) != 0)
+			uint64_t base = 0;
+			if (!ytxw::wow64::allocate(memory::def::process_handle, &base, size, protect))
 				return 0;
-			return (uint64_t)base;
+			return base;
 		}
 
 		inline auto alloc_near(uint64_t near_addr, size_t size, DWORD protect = PAGE_READWRITE) -> uint64_t
@@ -29,17 +28,13 @@ namespace inject
 					uint64_t hint = (dir < 0) ? (base - off) : (base + off);
 					if (hint < low_limit || hint + size > high_limit) continue;
 
-					PVOID  hint_p = (PVOID)hint;
-					SIZE_T sz     = size;
-					if (import::call::nt_allocate_virtual_memory(memory::def::process_handle, &hint_p, 0, &sz, MEM_COMMIT | MEM_RESERVE, protect) == 0)
+					uint64_t got = hint;
+					if (ytxw::wow64::allocate(memory::def::process_handle, &got, size, protect))
 					{
-						uint64_t got   = reinterpret_cast<uint64_t>(hint_p);
-						int64_t  delta = static_cast<int64_t>(got) - static_cast<int64_t>(near_addr);
+						int64_t delta = static_cast<int64_t>(got) - static_cast<int64_t>(near_addr);
 						if (delta > -0x80000000LL && delta < 0x80000000LL)
 							return got;
-						PVOID  free_p  = hint_p;
-						SIZE_T free_sz = 0;
-						import::call::nt_free_virtual_memory(memory::def::process_handle, &free_p, &free_sz, MEM_RELEASE);
+						ytxw::wow64::release(memory::def::process_handle, got, 0);
 					}
 				}
 			}
@@ -51,24 +46,21 @@ namespace inject
 			if (!addr)
 				return;
 
-			PVOID  base = (PVOID)addr;
-			SIZE_T sz   = 0;
-			import::call::nt_free_virtual_memory(memory::def::process_handle, &base, &sz, MEM_RELEASE);
+			ytxw::wow64::release(memory::def::process_handle, addr, 0);
 		}
 
 		inline auto write_bytes(uint64_t remote_addr, const void* local, size_t size) -> bool
 		{
-			return import::call::nt_write_virtual_memory(memory::def::process_handle, (PVOID)remote_addr, const_cast<void*>(local), size, nullptr) == 0;
+			return ytxw::wow64::write(memory::def::process_handle, remote_addr, local, size, nullptr);
 		}
 
 		inline auto protect_remote(uint64_t addr, size_t size, DWORD new_protect, DWORD& old_protect) -> bool
 		{
-			PVOID  base     = (PVOID)addr;
-			SIZE_T reg_size = size;
-			ULONG  old_prot = 0;
-			LONG   status   = import::call::nt_protect_virtual_memory(memory::def::process_handle, &base, &reg_size, new_protect, &old_prot);
-			old_protect = (DWORD)old_prot;
-			return status == 0;
+			uint32_t old = 0;
+			const bool ok = ytxw::wow64::protect(memory::def::process_handle, addr,
+				size, new_protect, &old);
+			old_protect = (DWORD)old;
+			return ok;
 		}
 
 		// W^X: every remote cave is allocated PAGE_READWRITE, filled, then
@@ -79,8 +71,10 @@ namespace inject
 			DWORD old_protect = 0;
 			if (!protect_remote(addr, size, PAGE_EXECUTE_READ, old_protect))
 				return false;
+#if !defined(_M_IX86)
 			FlushInstructionCache(memory::def::process_handle,
 				reinterpret_cast<LPCVOID>(addr), size);
+#endif
 			return true;
 		}
 

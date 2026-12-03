@@ -1227,7 +1227,7 @@ widget_t c_gui::register_item(std::string_view name, const ImVec2& size)
 
 void c_gui::set_style()
 {
-    auto* style = &var->style;
+    auto style = &var->style;
 
     style->window_padding = SCALE(var->window.padding);
     style->item_spacing = SCALE(var->window.spacing);

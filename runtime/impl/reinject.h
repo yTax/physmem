@@ -55,7 +55,7 @@ namespace reinject
 
 	inline BOOL CALLBACK enum_game_window(HWND h, LPARAM out)
 	{
-		auto* search = reinterpret_cast<window_search*>(out);
+		auto search = reinterpret_cast<window_search*>(out);
 		if (!search || !is_candidate_game_window(h, search->owner_pid, search->require_class)) return TRUE;
 		search->found = h;
 		return FALSE;
@@ -190,7 +190,7 @@ namespace reinject
 		features::exploits::noclip::was_active = false;
 
 		features::exploits::gpcf_hook::hooked    = false;
-		features::exploits::gpcf_hook::cave      = nullptr;
+		features::exploits::gpcf_hook::cave      = 0;
 		features::exploits::gpcf_hook::flag_off  = 0;
 		features::exploits::gpcf_hook::last_bits = 0xFF;
 
@@ -291,7 +291,7 @@ namespace reinject
 			if (globals::def::pid)
 			{
 				memory::def::process_handle = import::call::open_process(
-					PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION,
+					PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION,
 					FALSE, globals::def::pid);
 				if (memory::def::process_handle)
 				{

@@ -239,7 +239,7 @@ namespace sections
 
 			for (size_t i = 0; i < rows.size(); ++i)
 			{
-				const auto* p = rows[i];
+				const auto p = rows[i];
 				const std::string key = p->name + "#" + std::to_string(i);
 				bool clicked = false;
 				draw_row(key, p->name, def::selected_loc == p->name, false, def::loc_row_y, i, row_pitch, row_h, start_pos, row_w, fnt, &clicked);
@@ -366,7 +366,7 @@ namespace sections
 					{
 						std::string nm = def::new_name_buf;
 
-						if (auto* existing = find_saved(nm))
+						if (auto existing = find_saved(nm))
 						{
 							existing->x = x; existing->y = y; existing->z = z;
 						}
