@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 
 #include "ytxw/wow64.h"
 
@@ -61,7 +62,7 @@ int main() {
 
     HANDLE process = OpenProcess(
         PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION |
-            PROCESS_QUERY_INFORMATION,
+            PROCESS_QUERY_INFORMATION | PROCESS_CREATE_THREAD,
         FALSE, target.dwProcessId);
     if (!process) {
         std::printf("[FAIL] OpenProcess (%lu)\n", GetLastError());
@@ -76,6 +77,18 @@ int main() {
     std::printf("cmd.exe base=%llx size=%llx\n",
                 (unsigned long long)base, (unsigned long long)size);
     ok &= check(base != 0 && size != 0, "PEB64 module walk");
+
+    uint64_t primary_base = 0;
+    uint64_t primary_size = 0;
+    wchar_t primary_name[128] = {};
+    bool primary_ok = ytxw::wow64::primary_module(
+        process, &primary_base, &primary_size, primary_name, 128);
+    std::wprintf(L"primary=%llx size=%llx name=%s\n",
+                 (unsigned long long)primary_base,
+                 (unsigned long long)primary_size, primary_name);
+    ok &= check(primary_ok && primary_base == base && primary_size == size &&
+                    _wcsicmp(primary_name, L"cmd.exe") == 0,
+                "primary module base/size/name");
 
     IMAGE_DOS_HEADER dos{};
     ok &= check(ytxw::wow64::read(process, base, &dos, sizeof(dos)),
@@ -108,6 +121,27 @@ int main() {
                                   sizeof(readback)),
                 "read back from 64-bit target");
     ok &= check(readback == pattern, "readback matches");
+
+    uint64_t stub = 0;
+    ok &= check(ytxw::wow64::allocate(process, &stub, 0x1000,
+                                      PAGE_EXECUTE_READWRITE),
+                "allocate thread stub");
+    const uint8_t thread_code[3] = {0x33, 0xC0, 0xC3}; // xor eax,eax; ret
+    ok &= check(ytxw::wow64::write(process, stub, thread_code,
+                                   sizeof(thread_code)),
+                "write thread stub");
+    HANDLE thread = nullptr;
+    bool thread_ok =
+        ytxw::wow64::create_thread(process, stub, 0, &thread);
+    if (thread_ok) {
+        WaitForSingleObject(thread, 5000);
+        DWORD exit_code = 0;
+        GetExitCodeThread(thread, &exit_code);
+        std::printf("thread exit=%lx\n", (unsigned long)exit_code);
+        CloseHandle(thread);
+    }
+    ok &= check(thread_ok, "create remote thread via 0x33 gate");
+    ytxw::wow64::release(process, stub, 0x1000);
 
     uint32_t old_protect = 0;
     bool protected_ok = ytxw::wow64::protect(
