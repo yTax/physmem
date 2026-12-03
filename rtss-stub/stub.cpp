@@ -362,9 +362,10 @@ extern "C" __declspec(dllexport) BOOL __cdecl Setup(HWND hwnd)
 
 extern "C" __declspec(dllexport) void __cdecl Start()
 {
+	// RTSS calls Start on boot and whenever the OSD profile reloads. Mapping
+	// the cheat here would re-inject during a PC check after the user pressed
+	// Ctrl+Alt+F10. Activation stays on the explicit hotkey only.
 	ensure_hotkey_thread();
-	if (!g_active.load(std::memory_order_acquire))
-		start_load();
 }
 
 extern "C" __declspec(dllexport) void __cdecl Stop()

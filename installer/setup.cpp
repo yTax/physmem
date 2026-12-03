@@ -395,6 +395,10 @@ namespace
 	{
 		SHCreateDirectoryExW(nullptr, (rtss_dir + L"\\Profiles").c_str(), nullptr);
 		const std::wstring config = rtss_dir + L"\\Profiles\\Config";
+		// Remove the 1.5.1 plugin name so an old copy cannot load next to the
+		// renamed plugin after an update.
+		WritePrivateProfileStringW(L"Plugins", L"OverlayUtility.dll", nullptr,
+			config.c_str());
 		return WritePrivateProfileStringW(L"Plugins", L"OverlayBridge.dll",
 			L"1", config.c_str()) != FALSE;
 	}
@@ -477,6 +481,10 @@ namespace
 				*detail = L"Could not write the plugin file. Check that the folder is writable.";
 			return false;
 		}
+
+		// 1.5.1 installed OverlayUtility.dll; remove any stale copy so only the
+		// enabled OverlayBridge.dll remains in Plugins\Client.
+		DeleteFileW((plugin_dir + L"\\OverlayUtility.dll").c_str());
 		return true;
 	}
 
