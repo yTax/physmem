@@ -395,7 +395,7 @@ namespace
 	{
 		SHCreateDirectoryExW(nullptr, (rtss_dir + L"\\Profiles").c_str(), nullptr);
 		const std::wstring config = rtss_dir + L"\\Profiles\\Config";
-		return WritePrivateProfileStringW(L"Plugins", L"TitanOverlay.dll",
+		return WritePrivateProfileStringW(L"Plugins", L"OverlayBridge.dll",
 			L"1", config.c_str()) != FALSE;
 	}
 
@@ -431,7 +431,7 @@ namespace
 
 		const std::wstring plugin_dir = rtss_dir + L"\\Plugins\\Client";
 		SHCreateDirectoryExW(nullptr, plugin_dir.c_str(), nullptr);
-		const std::wstring target = plugin_dir + L"\\TitanOverlay.dll";
+		const std::wstring target = plugin_dir + L"\\OverlayBridge.dll";
 		const std::wstring temporary = target + L".tmp-" +
 			std::to_wstring(GetCurrentProcessId());
 

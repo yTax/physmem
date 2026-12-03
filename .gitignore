@@ -1,5 +1,6 @@
 build-dev/
 build-release/
+build-release-x86/
 provisioned_keys.h
 .vs/
 *.user

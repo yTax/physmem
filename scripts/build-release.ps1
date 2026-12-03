@@ -1,4 +1,6 @@
 param(
+    [ValidateSet("x64", "x86")]
+    [string]$Arch = "x64",
     [switch]$SkipSeed,
     [switch]$AllowTestKeys,
     [string]$ProvisionedKeysHeader = "",
@@ -45,21 +47,21 @@ Write-Host "PROVISIONED KEYS -> $keysHeader"
 
 # 1. Clang 20 + Amice gate objects. A fresh seed rotates every XOR label, the
 #    watermark slot ids stay stable, and C aliases change per release.
-$gateArgs = @{ Config = "Release"; ClangBin = $ClangBin }
+$gateArgs = @{ Config = "Release"; ClangBin = $ClangBin; Arch = $Arch }
 if (-not $SkipSeed) { $gateArgs["NewSeed"] = $true }
 if ($AmiceDll) { $gateArgs["AmiceDllPath"] = $AmiceDll }
 $gateLog = & (Join-Path $ytxw "scripts\build-gate.ps1") @gateArgs 2>&1
 $gateLog | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "build-gate failed" }
 
-$build = Join-Path $root "build-release"
+$build = if ($Arch -eq "x86") { Join-Path $root "build-release-x86" } else { Join-Path $root "build-release" }
 $bin = Join-Path $build "bin"
 # Remove stale artifact names from earlier layouts so the clean-binary scan
 # only sees this build's shipping set.
 if (Test-Path $bin) {
     Get-ChildItem $bin -File | Remove-Item -Force
 }
-$configure = & cmake -S $root -B $build -G "Visual Studio 17 2022" -A x64 `
+$configure = & cmake -S $root -B $build -G "Visual Studio 17 2022" -A $Arch `
     -DYTXW_AMICE_GATE=ON -DYTXW_BUILD_RUNTIME_DEV=OFF `
     "-DTITAN_PROVISIONED_KEYS_DIR=$keysDir" 2>&1
 $configure | ForEach-Object { Write-Host $_ }
@@ -109,6 +111,17 @@ if ($extra) {
     throw "rtss-stub import surface too wide"
 }
 Write-Host "DUMPBIN PASS imports: $($modules -join ', ')"
+
+# 4b. RTSS client ABI: cdecl exports must be undecorated.
+$exports = & $dumpbin /nologo /exports $stub
+$exportNames = $exports | Select-String -Pattern "^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+(\S+)$" |
+    ForEach-Object { $_.Matches[0].Groups[1].Value }
+foreach ($required in @("Setup", "Start", "Stop")) {
+    if ($exportNames -notcontains $required) {
+        throw "rtss-stub is missing the $required export"
+    }
+}
+Write-Host "DUMPBIN PASS exports: $($exportNames -join ', ')"
 
 # 5. Zero brand/wire strings across every release artifact.
 $scanLog = & powershell -NoProfile -ExecutionPolicy Bypass `

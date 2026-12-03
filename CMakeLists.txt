@@ -49,13 +49,18 @@ set(YTXW_GATE_SOURCES
   ${YTXW_DIR}/src/gate/ed25519_x25519.c)
 
 if(YTXW_AMICE_GATE)
+  if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(YTXW_AMICE_GATE_DIR "gate-x86")
+  else()
+    set(YTXW_AMICE_GATE_DIR "gate-x64")
+  endif()
   set(YTXW_AMICE_GATE_OBJECTS
-    ${YTXW_DIR}/amice-out/gate/gate_stamp.obj
-    ${YTXW_DIR}/amice-out/gate/gate_wire.obj
-    ${YTXW_DIR}/amice-out/gate/ed25519_x25519.obj)
+    ${YTXW_DIR}/amice-out/${YTXW_AMICE_GATE_DIR}/gate_stamp.obj
+    ${YTXW_DIR}/amice-out/${YTXW_AMICE_GATE_DIR}/gate_wire.obj
+    ${YTXW_DIR}/amice-out/${YTXW_AMICE_GATE_DIR}/ed25519_x25519.obj)
   foreach(obj IN LISTS YTXW_AMICE_GATE_OBJECTS)
     if(NOT EXISTS "${obj}")
-      message(FATAL_ERROR "Missing Amice object ${obj}; run scripts/build-gate.ps1")
+      message(FATAL_ERROR "Missing Amice object ${obj}; run scripts/build-gate.ps1 -Arch x86")
     endif()
   endforeach()
   add_library(ytxw_gate STATIC ${YTXW_AMICE_GATE_OBJECTS})

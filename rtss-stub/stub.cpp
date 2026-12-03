@@ -374,12 +374,12 @@ extern "C" __declspec(dllexport) void __cdecl Stop()
 
 extern "C" __declspec(dllexport) const char* __cdecl GetPluginName()
 {
-	return "Titan";
+	return "Frame Statistics";
 }
 
 extern "C" __declspec(dllexport) const char* __cdecl GetPluginDesc()
 {
-	return "RivaTuner Statistics Server client plugin";
+	return "Frame statistics overlay provider";
 }
 
 extern "C" __declspec(dllexport) DWORD __cdecl GetPluginVersion()
