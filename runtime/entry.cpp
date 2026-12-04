@@ -498,11 +498,18 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD Reason, LPVOID)
 	{
 		DisableThreadLibraryCalls(hModule);
 #ifdef CLIENT_DEV_LOCAL
-		CreateThread(nullptr, 0, [](LPVOID) -> DWORD
+		bool expected = false;
+		if (g_started.compare_exchange_strong(expected, true))
 		{
-			titan_dev_run();
-			return 0;
-		}, nullptr, 0, nullptr);
+			runtime::init_stop();
+			g_cheat_thread = CreateThread(nullptr, 0, [](LPVOID) -> DWORD
+			{
+				titan_dev_run();
+				return 0;
+			}, nullptr, 0, nullptr);
+			if (!g_cheat_thread)
+				g_all_stopped.store(true, std::memory_order_release);
+		}
 #endif
 	}
 	return TRUE;
