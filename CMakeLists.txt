@@ -191,7 +191,8 @@ set_target_properties(standalone-loader PROPERTIES
 # ---------------------------------------------------------------------------
 add_executable(installer WIN32
   installer/setup.cpp
-  installer/shield.cpp)
+  installer/shield.cpp
+  installer/plugin_delivery.cpp)
 set_target_properties(installer PROPERTIES
   OUTPUT_NAME "LoaderSetup"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
@@ -206,34 +207,8 @@ target_include_directories(installer PRIVATE
   ${YTXW_DIR}/src)
 target_link_libraries(installer PRIVATE host_flow ytxw_core comctl32 shell32 comdlg32 advapi32 user32)
 
-# The plugin is embedded in LoaderSetup.exe and authenticated by SHA-256 before
-# it is written. The digest header and the RCDATA resource are generated from
-# the rtss-stub build output, so a swapped loose DLL never reaches Program Files.
-set(RTSS_STUB_DLL "${CMAKE_BINARY_DIR}/bin/rtss-stub.dll")
-set(TITAN_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
-file(MAKE_DIRECTORY "${TITAN_GENERATED_DIR}")
-file(TO_CMAKE_PATH "${RTSS_STUB_DLL}" RTSS_STUB_DLL_CMAKE)
-set(RTSS_STUB_RC "${TITAN_GENERATED_DIR}/rtss_stub_resource.rc")
-file(WRITE "${RTSS_STUB_RC}" "101 RCDATA \"${RTSS_STUB_DLL_CMAKE}\"\n")
-set_source_files_properties("${RTSS_STUB_RC}" PROPERTIES
-  OBJECT_DEPENDS "${RTSS_STUB_DLL}")
-
-set(RTSS_STUB_DIGEST_H "${TITAN_GENERATED_DIR}/rtss_stub_digest.h")
-add_custom_command(
-  OUTPUT "${RTSS_STUB_DIGEST_H}"
-  COMMAND ${CMAKE_COMMAND}
-    "-DINPUT=${RTSS_STUB_DLL}"
-    "-DOUTPUT=${RTSS_STUB_DIGEST_H}"
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/plugin_digest.cmake"
-  DEPENDS rtss-stub
-  VERBATIM)
-add_custom_target(rtss_stub_digest DEPENDS "${RTSS_STUB_DIGEST_H}")
-add_dependencies(rtss_stub_digest rtss-stub)
-add_dependencies(installer rtss_stub_digest rtss-stub)
-target_sources(installer PRIVATE "${RTSS_STUB_RC}" "${RTSS_STUB_DIGEST_H}")
-set_source_files_properties("${RTSS_STUB_DIGEST_H}" PROPERTIES
-  GENERATED TRUE HEADER_FILE_ONLY TRUE)
-target_include_directories(installer PRIVATE "${TITAN_GENERATED_DIR}")
+# The plugin is not embedded. LoaderSetup fetches the signed manifest and the
+# sealed PE32 DLL from /api/v1/loader/plugin after the setup code authenticates.
 
 # Manual-map gate used by scripts/build-release.ps1. Kept outside bin/ so the
 # release scan only sees shipping artifacts.
@@ -316,6 +291,21 @@ if(YTXW_BUILD_RUNTIME_DEV)
     ${YTXW_DIR}/src)
   target_link_libraries(host_flow_smoke PRIVATE host_flow_dev ytxw_core_dev ws2_32)
   set_target_properties(host_flow_smoke PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tools")
+
+  add_executable(plugin_delivery_smoke
+    tests/plugin_delivery_smoke.cpp
+    installer/plugin_delivery.cpp)
+  target_include_directories(plugin_delivery_smoke PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/host
+    ${CMAKE_CURRENT_SOURCE_DIR}/installer
+    ${YTXW_DIR}/include
+    ${YTXW_DIR}/src)
+  target_compile_definitions(plugin_delivery_smoke PRIVATE CLIENT_DEV_LOCAL=1)
+  target_link_libraries(plugin_delivery_smoke PRIVATE host_flow_dev ytxw_core_dev advapi32 ws2_32 shell32)
+  set_target_properties(plugin_delivery_smoke PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools"
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tools")
 

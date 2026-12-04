@@ -21,7 +21,7 @@ $configure | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
 
 $buildLog = & cmake --build $build --config Release --target `
-    titan-dev-exe titan-dev-dll host_flow_smoke hung_worker_dll -- /m /v:m 2>&1
+    titan-dev-exe titan-dev-dll host_flow_smoke plugin_delivery_smoke hung_worker_dll -- /m /v:m 2>&1
 $buildLog | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "build-dev failed" }
 
@@ -44,5 +44,12 @@ $smokeLog = & $smoke $worker 2>&1
 $smokeLog | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "host_flow_smoke failed" }
 
+$pluginSmoke = Join-Path $build "tools\plugin_delivery_smoke.exe"
+if (-not (Test-Path $pluginSmoke)) { throw "missing plugin_delivery_smoke.exe" }
+$pluginLog = & $pluginSmoke 2>&1
+$pluginLog | ForEach-Object { Write-Host $_ }
+if ($LASTEXITCODE -ne 0) { throw "plugin_delivery_smoke failed" }
+
 Write-Host "BUILD DEV PASS -> $build\bin\titan-dev.exe, titan-dev.dll"
 Write-Host "HOST FLOW PASS -> $smoke"
+Write-Host "PLUGIN DELIVERY SMOKE PASS -> $pluginSmoke"

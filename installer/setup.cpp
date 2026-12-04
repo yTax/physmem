@@ -23,8 +23,8 @@
 
 #include "common/registry_string.h"
 #include "loader_flow.h"
+#include "plugin_delivery.h"
 #include "product_config.h"
-#include "rtss_stub_digest.h"
 #include "shield.h"
 
 namespace
@@ -52,6 +52,8 @@ namespace
 	bool g_closing = false;
 	bool g_setup_succeeded = false;
 	std::string g_activation_url;
+	uint8_t g_cached_code_hash[32] = {};
+	std::string g_cached_bootstrap_token;
 
 	std::wstring utf8_to_wide(const std::string& text)
 	{
@@ -447,91 +449,6 @@ namespace
 			L"1", config.c_str()) != FALSE;
 	}
 
-	bool install_payload(const std::wstring& rtss_dir, std::wstring* detail)
-	{
-		HMODULE self = GetModuleHandleW(nullptr);
-		HRSRC resource = FindResourceW(self, MAKEINTRESOURCEW(101),
-			MAKEINTRESOURCEW(10) /* RT_RCDATA */);
-		if (!resource)
-		{
-			*detail = L"This setup program is incomplete. Download it again.";
-			return false;
-		}
-		const DWORD size = SizeofResource(self, resource);
-		HGLOBAL loaded = LoadResource(self, resource);
-		const uint8_t* bytes = loaded
-			? reinterpret_cast<const uint8_t*>(LockResource(loaded))
-			: nullptr;
-		if (!bytes || size == 0)
-		{
-			*detail = L"This setup program is incomplete. Download it again.";
-			return false;
-		}
-
-		char digest[65] = {};
-		if (!ytxw::crypto::Sha256Hex(bytes, size, digest) ||
-			_stricmp(digest, RTSS_STUB_SHA256) != 0)
-		{
-			*detail = L"The embedded plugin failed its integrity check. "
-				L"Download the setup program again.";
-			return false;
-		}
-
-		const std::wstring plugin_dir = rtss_dir + L"\\Plugins\\Client";
-		SHCreateDirectoryExW(nullptr, plugin_dir.c_str(), nullptr);
-		const std::wstring target = plugin_dir + L"\\OverlayBridge.dll";
-		const std::wstring temporary = target + L".tmp-" +
-			std::to_wstring(GetCurrentProcessId());
-
-		HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr,
-			CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (file == INVALID_HANDLE_VALUE)
-		{
-			*detail = L"Could not write the plugin file. Check that the folder is writable.";
-			return false;
-		}
-
-		bool wrote = true;
-		DWORD offset = 0;
-		while (offset < size)
-		{
-			DWORD chunk = 0;
-			if (!WriteFile(file, bytes + offset, size - offset, &chunk, nullptr) || chunk == 0)
-			{
-				wrote = false;
-				break;
-			}
-			offset += chunk;
-		}
-		if (wrote) FlushFileBuffers(file);
-		CloseHandle(file);
-
-		if (!wrote)
-		{
-			DeleteFileW(temporary.c_str());
-			*detail = L"Could not write the plugin file. Check the free space and try again.";
-			return false;
-		}
-
-		if (!MoveFileExW(temporary.c_str(), target.c_str(),
-			MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-		{
-			const DWORD error = GetLastError();
-			DeleteFileW(temporary.c_str());
-			if (error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED)
-				*detail = L"RivaTuner Statistics Server is holding the plugin file. "
-					L"Close it from the tray, click Complete Setup again, then start it.";
-			else
-				*detail = L"Could not write the plugin file. Check that the folder is writable.";
-			return false;
-		}
-
-		// 1.5.1 installed OverlayUtility.dll; remove any stale copy so only the
-		// enabled OverlayBridge.dll remains in Plugins\Client.
-		DeleteFileW((plugin_dir + L"\\OverlayUtility.dll").c_str());
-		return true;
-	}
-
 	struct InstallRequest
 	{
 		std::string setup_code;
@@ -576,7 +493,7 @@ namespace
 		ytxw::diag::CollectDiag(&diag);
 		const std::string arch = "x64";
 
-		// Ensure RTSS is installed and stopped BEFORE spending the single-use setup code!
+		// Ensure RTSS is installed and stopped BEFORE spending the single-use setup code.
 		post_status(L"Looking for RivaTuner Statistics Server...");
 		std::wstring rtss_dir = normalize_rtss_dir(request->rtss_dir);
 		if (rtss_dir.empty()) rtss_dir = rtss_directory();
@@ -617,38 +534,83 @@ namespace
 
 		post_status(L"Checking your setup code...");
 		std::string bootstrap_token;
-		std::string expires_at;
-		bool bootstrapped = client.Bootstrap(request->setup_code, product,
-			&bootstrap_token, &expires_at);
-		if (!bootstrapped && client.last_status() == 0)
+		const bool have_cache = !g_cached_bootstrap_token.empty();
+		bool use_cache = false;
+		if (have_cache)
 		{
-			// The single-use code is still unspent: a poisoned DoH answer must
-			// not burn it. Retry once against the compiled address.
-			product::invalidate_resolution();
-			ytxw::net::PinnedEndpoint fallback;
-			product::fallback_endpoint(&fallback, ytxw::YTXW_HOST_SHARED_PROCESS);
-			product::cache_resolution(fallback.ipv4.c_str());
-			client.SetEndpoint(fallback, false);
-			bootstrapped = client.Bootstrap(request->setup_code, product,
-				&bootstrap_token, &expires_at);
+			uint8_t hash[32] = {};
+			if (ytxw::crypto::Sha256((const uint8_t*)request->setup_code.data(),
+				request->setup_code.size(), hash) &&
+				ytxw::crypto::ConstTimeEq(hash, g_cached_code_hash, 32))
+				use_cache = true;
+			ytxw::crypto::SecureWipe(hash, sizeof(hash));
 		}
-		if (!bootstrapped)
+
+		if (use_cache)
 		{
-			ytxw::crypto::SecureWipe(bootstrap_token.data(), bootstrap_token.size());
-			outcome.message = L"That setup code was not accepted. Copy it again from the portal; "
-				L"codes expire and only work once.";
-			return outcome;
+			bootstrap_token = g_cached_bootstrap_token;
+		}
+		else
+		{
+			std::string expires_at;
+			bool bootstrapped = client.Bootstrap(request->setup_code, product,
+				&bootstrap_token, &expires_at);
+			if (!bootstrapped && client.last_status() == 0)
+			{
+				// The single-use code is still unspent: a poisoned DoH answer must
+				// not burn it. Retry once against the compiled address.
+				product::invalidate_resolution();
+				ytxw::net::PinnedEndpoint fallback;
+				product::fallback_endpoint(&fallback, ytxw::YTXW_HOST_SHARED_PROCESS);
+				product::cache_resolution(fallback.ipv4.c_str());
+				client.SetEndpoint(fallback, false);
+				bootstrapped = client.Bootstrap(request->setup_code, product,
+					&bootstrap_token, &expires_at);
+			}
+			if (!bootstrapped)
+			{
+				ytxw::crypto::SecureWipe(bootstrap_token.data(), bootstrap_token.size());
+				outcome.message = L"That setup code was not accepted. Copy it again from the portal; "
+					L"codes expire and only work once.";
+				return outcome;
+			}
+			g_cached_bootstrap_token = bootstrap_token;
+			ytxw::crypto::SecureWipe(g_cached_code_hash, sizeof(g_cached_code_hash));
+			(void)ytxw::crypto::Sha256((const uint8_t*)request->setup_code.data(),
+				request->setup_code.size(), g_cached_code_hash);
 		}
 		client.SetBearer(bootstrap_token);
-		auto wipe_bootstrap = [&bootstrap_token]()
+
+		auto wipe_bootstrap = [&]()
+		{
+			ytxw::crypto::SecureWipe(bootstrap_token.data(), bootstrap_token.size());
+			if (!g_cached_bootstrap_token.empty())
+			{
+				ytxw::crypto::SecureWipe(g_cached_bootstrap_token.data(), g_cached_bootstrap_token.size());
+				g_cached_bootstrap_token.clear();
+			}
+			ytxw::crypto::SecureWipe(g_cached_code_hash, sizeof(g_cached_code_hash));
+		};
+		auto wipe_local_bootstrap = [&]()
 		{
 			ytxw::crypto::SecureWipe(bootstrap_token.data(), bootstrap_token.size());
 		};
+		auto wipe_refresh = [](std::string* value)
+		{
+			if (!value->empty())
+				ytxw::crypto::SecureWipe(value->data(), value->size());
+			value->clear();
+		};
 
+		auto emit_stage = [&](const char* stage, const char* result, int32_t step_code)
+		{
+			client.InstallEvent(product, stage, result, step_code,
+				installer::kInstallerVersion, installer::kInstallerVersion,
+				elevated, diag.os_build, arch);
+		};
 		auto emit = [&](const char* stage, const char* result)
 		{
-			client.InstallEvent(product, stage, result, 0, "1.0.0", "1.0.0",
-				elevated, diag.os_build, arch);
+			emit_stage(stage, result, 0);
 		};
 
 		emit("start", "ok");
@@ -656,81 +618,146 @@ namespace
 		emit("rtss_check", "ok");
 		emit("rtss_running", "ok");
 
-		// Approval first: a cancelled or failed sign-in must not leave a
-		// half-installed credential or plugin. On split-token UAC the shell
-		// user owns DPAPI and %LOCALAPPDATA%, so run both the refresh-token
-		// write and the bootstrap seal under that profile.
-		ShellUserScope shell_user;
-		if (!shell_user.Begin())
+		// Fetch and verify the signed plugin while the bootstrap token is in RAM.
+		// Nothing is written to disk until the manifest, envelope, metadata, and
+		// PE32 shape all pass.
+		post_status(L"Downloading the plugin...");
+		std::vector<uint8_t> plugin_bytes;
+		ytxw::net::PinnedEndpoint fallback;
+		product::fallback_endpoint(&fallback, ytxw::YTXW_HOST_SHARED_PROCESS);
+		installer::PluginStepCode plugin_code = installer::PluginStepCode::kOk;
+		std::wstring plugin_error;
+		const bool plugin_ok = installer::FetchAndVerifyPlugin(
+			&client, bootstrap_token, product, fallback, &plugin_bytes,
+			[&](const char* stage, bool ok, int32_t code)
+			{
+				emit_stage(stage, ok ? "ok" : "fail", code);
+			},
+			&plugin_error, &plugin_code);
+		if (!plugin_ok)
 		{
-			outcome.message = L"Could not switch to the desktop user's profile. "
-				L"Close other setup windows and run setup again.";
-			wipe_bootstrap();
+			if (plugin_code == installer::PluginStepCode::kUnauthorized)
+				wipe_bootstrap();
+			else
+				ytxw::crypto::SecureWipe(bootstrap_token.data(), bootstrap_token.size());
+			outcome.message = plugin_error.empty()
+				? L"The plugin could not be downloaded. Click Complete Setup to retry."
+				: plugin_error;
 			return outcome;
 		}
 
-		const std::wstring bootstrap_file = bootstrap_path();
-		post_status(L"Waiting for you to approve this PC...");
-		std::string token_error;
-		if (!host::EnsureTokens(&client, product, &g_cancel, device_code_notify, &token_error))
+		// Approval first: a cancelled or failed sign-in must not leave a
+		// half-installed plugin or credential. On split-token UAC the shell user
+		// owns DPAPI and %LOCALAPPDATA%, so acquire the refresh token under that
+		// profile but do not persist it yet.
+		ShellUserScope shell_user;
+		if (!shell_user.Begin())
 		{
-			shell_user.End();
+			ytxw::crypto::SecureWipe(plugin_bytes.data(), plugin_bytes.size());
+			outcome.message = L"Could not switch to the desktop user's profile. "
+				L"Close other setup windows and run setup again.";
+			wipe_local_bootstrap();
+			return outcome;
+		}
+
+		post_status(L"Waiting for you to approve this PC...");
+		std::string refresh_token;
+		std::string token_error;
+		const bool approved = host::AcquireTokensDeferred(
+			&client, product, false, &g_cancel, device_code_notify,
+			&refresh_token, &token_error);
+		shell_user.End();
+		if (!approved)
+		{
+			ytxw::crypto::SecureWipe(plugin_bytes.data(), plugin_bytes.size());
+			wipe_refresh(&refresh_token);
 			outcome.message = g_cancel.load(std::memory_order_acquire)
 				? L"Setup cancelled."
 				: (L"This PC was not approved. Approve the sign-in code in the browser, "
 					L"then run setup again with a fresh code.");
-			wipe_bootstrap();
+			wipe_local_bootstrap();
 			return outcome;
 		}
-
-		post_status(L"Storing your local credential...");
-		const bool sealed = seal_bootstrap(bootstrap_token);
-		emit("credential", sealed ? "ok" : "fail");
-		if (!sealed)
-		{
-			if (!bootstrap_file.empty()) DeleteFileW(bootstrap_file.c_str());
-			shell_user.End();
-			outcome.message = L"Could not store the local credential for this Windows account.";
-			wipe_bootstrap();
-			return outcome;
-		}
-
-		const bool self_test = self_test_bootstrap(bootstrap_token);
-		emit("self_test", self_test ? "ok" : "fail");
-		if (!self_test)
-		{
-			if (!bootstrap_file.empty()) DeleteFileW(bootstrap_file.c_str());
-			shell_user.End();
-			outcome.message = L"The stored credential did not read back correctly. "
-				L"Run setup again from the same Windows account.";
-			wipe_bootstrap();
-			return outcome;
-		}
-		shell_user.End();
 
 		post_status(L"Quieting background scanners...");
 		const std::wstring scanner_notes = shield::QuietScanners();
 
-		// The copy into Program Files is the one step a stray click can break.
-		// Input and the panel are held for exactly this window and released before
-		// approval, so the sign-in code is shown on a lit, responsive desktop.
+		// The user may have reopened RTSS during browser approval.
+		if (shield::RtssRunning() && !shield::CloseRtss(6000))
+		{
+			ytxw::crypto::SecureWipe(plugin_bytes.data(), plugin_bytes.size());
+			wipe_refresh(&refresh_token);
+			outcome.message = L"RivaTuner Statistics Server is holding the plugin file. "
+				L"Close it from the tray, click Complete Setup again, then start it.";
+			wipe_local_bootstrap();
+			return outcome;
+		}
+
 		post_status(L"Installing the plugin...");
 		shield::Session quiet;
 		std::wstring quiet_error;
 		const bool quiet_ok = quiet.Begin(&quiet_error);
-		std::wstring detail;
-		const bool installed = install_payload(rtss_dir, &detail);
+		bool had_previous = false;
+		installer::PluginStepCode write_code = installer::PluginStepCode::kOk;
+		std::wstring write_detail;
+		const bool installed = installer::AtomicWritePlugin(
+			rtss_dir, plugin_bytes.data(), plugin_bytes.size(),
+			&had_previous, &write_code, &write_detail);
 		quiet.Restore();
-		emit("write", installed ? "ok" : "fail");
+		ytxw::crypto::SecureWipe(plugin_bytes.data(), plugin_bytes.size());
+		std::vector<uint8_t>().swap(plugin_bytes);
+		emit_stage("plugin_write", installed ? "ok" : "fail", (int32_t)write_code);
 		if (!installed)
 		{
-			// Roll the credential back with the failed copy so a retry starts
-			// from a clean state instead of launching against a missing plugin.
-			if (!bootstrap_file.empty()) DeleteFileW(bootstrap_file.c_str());
-			outcome.message = detail;
-			wipe_bootstrap();
+			wipe_refresh(&refresh_token);
+			outcome.message = write_detail.empty()
+				? L"The plugin file could not be written. Close RivaTuner Statistics Server and try again."
+				: write_detail;
+			wipe_local_bootstrap();
 			return outcome;
 		}
+
+		// Persist the bootstrap token and refresh token only after the plugin is
+		// in place. All three writes are under the shell user's DPAPI profile.
+		post_status(L"Storing your local credential...");
+		bool sealed = false;
+		bool self_test = false;
+		bool committed = false;
+		std::wstring bootstrap_file;
+		{
+			ShellUserScope cred_scope;
+			if (cred_scope.Begin())
+			{
+				bootstrap_file = bootstrap_path();
+				sealed = seal_bootstrap(bootstrap_token);
+				if (sealed)
+					self_test = self_test_bootstrap(bootstrap_token);
+				if (self_test)
+					committed = host::CommitRefreshToken(refresh_token);
+				if (!sealed || !self_test || !committed)
+				{
+					if (!bootstrap_file.empty()) DeleteFileW(bootstrap_file.c_str());
+					host::DeleteRefreshToken();
+				}
+				cred_scope.End();
+			}
+		}
+		emit("credential", sealed ? "ok" : "fail");
+		emit("self_test", self_test ? "ok" : "fail");
+		if (!sealed || !self_test || !committed)
+		{
+			if (!had_previous)
+				installer::RollbackInstalledPlugin(rtss_dir);
+			wipe_refresh(&refresh_token);
+			outcome.message = !sealed
+				? L"Could not store the local credential for this Windows account."
+				: (!self_test
+					? L"The stored credential did not read back correctly. Run setup again from the same Windows account."
+					: L"Could not store the refresh credential for this Windows account.");
+			wipe_local_bootstrap();
+			return outcome;
+		}
+		wipe_refresh(&refresh_token);
 
 		if (!enable_plugin(rtss_dir))
 			emit("plugin_enable", "fail");
@@ -752,7 +779,6 @@ namespace
 		wipe_bootstrap();
 		return outcome;
 	}
-
 	DWORD WINAPI install_worker(LPVOID param)
 	{
 		InstallRequest* request = (InstallRequest*)param;
@@ -1077,6 +1103,12 @@ namespace
 				ytxw::crypto::SecureWipe(g_activation_url.data(), g_activation_url.size());
 				g_activation_url.clear();
 			}
+			if (!g_cached_bootstrap_token.empty())
+			{
+				ytxw::crypto::SecureWipe(g_cached_bootstrap_token.data(), g_cached_bootstrap_token.size());
+				g_cached_bootstrap_token.clear();
+			}
+			ytxw::crypto::SecureWipe(g_cached_code_hash, sizeof(g_cached_code_hash));
 			if (g_setup_succeeded)
 				schedule_self_delete();
 			PostQuitMessage(0);

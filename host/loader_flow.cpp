@@ -355,16 +355,19 @@ namespace host
 
 		bool ensure_tokens(ytxw::net::LoaderClient* client, const std::string& product,
 		                   std::atomic<bool>* cancel, const Notify& nf,
-		                   ytxw::net::LoaderTokens* tokens, std::string* error)
+		                   bool allow_cached_refresh, bool persist_token,
+		                   ytxw::net::LoaderTokens* tokens,
+		                   std::string* refresh_token_out, std::string* error)
 		{
 			std::string refresh;
-			if (read_token(&refresh))
+			if (allow_cached_refresh && read_token(&refresh))
 			{
 				if (client->Refresh(product, refresh, tokens))
 				{
 					ytxw::crypto::SecureWipe((uint8_t*)refresh.data(), refresh.size());
-					if (!tokens->refresh_token.empty())
+					if (persist_token && !tokens->refresh_token.empty())
 						write_token(tokens->refresh_token);
+					if (refresh_token_out) *refresh_token_out = tokens->refresh_token;
 					return true;
 				}
 				ytxw::crypto::SecureWipe((uint8_t*)refresh.data(), refresh.size());
@@ -401,7 +404,9 @@ namespace host
 				fail(error, "no refresh token");
 				return false;
 			}
-			write_token(tokens->refresh_token);
+			if (persist_token)
+				write_token(tokens->refresh_token);
+			if (refresh_token_out) *refresh_token_out = tokens->refresh_token;
 			return true;
 		}
 
@@ -609,13 +614,52 @@ namespace host
 			return false;
 		}
 		ytxw::net::LoaderTokens tokens;
-		const bool ok = ensure_tokens(client, product, cancel, nf, &tokens, error);
+		const bool ok = ensure_tokens(client, product, cancel, nf, true, true, &tokens, nullptr, error);
 		client->SetBearer(tokens.access_token);
 		if (!tokens.access_token.empty())
 			ytxw::crypto::SecureWipe(tokens.access_token.data(), tokens.access_token.size());
 		if (!tokens.refresh_token.empty())
 			ytxw::crypto::SecureWipe(tokens.refresh_token.data(), tokens.refresh_token.size());
 		return ok;
+	}
+
+	bool AcquireTokensDeferred(ytxw::net::LoaderClient* client,
+	                           const std::string& product,
+	                           bool allow_cached_refresh,
+	                           std::atomic<bool>* cancel,
+	                           const Notify& nf,
+	                           std::string* refresh_token_out,
+	                           std::string* error)
+	{
+		if (!client || !refresh_token_out)
+		{
+			fail(error, "no client");
+			return false;
+		}
+		refresh_token_out->clear();
+		ytxw::net::LoaderTokens tokens;
+		const bool ok = ensure_tokens(client, product, cancel, nf,
+		                              allow_cached_refresh, false, &tokens,
+		                              refresh_token_out, error);
+		client->SetBearer(tokens.access_token);
+		if (!tokens.access_token.empty())
+			ytxw::crypto::SecureWipe(tokens.access_token.data(), tokens.access_token.size());
+		if (!tokens.refresh_token.empty())
+			ytxw::crypto::SecureWipe(tokens.refresh_token.data(), tokens.refresh_token.size());
+		return ok;
+	}
+
+	bool CommitRefreshToken(const std::string& refresh_token)
+	{
+		if (refresh_token.empty()) return false;
+		return write_token(refresh_token);
+	}
+
+	void DeleteRefreshToken()
+	{
+		wchar_t target[MAX_PATH] = {};
+		if (token_path(target, MAX_PATH))
+			DeleteFileW(target);
 	}
 
 	bool SafeHttpsUrl(const std::string& url)
@@ -662,11 +706,11 @@ namespace host
 		};
 
 		ytxw::net::LoaderTokens tokens;
-		if (!ensure_tokens(&client, product, cancel, nf, &tokens, error))
+		if (!ensure_tokens(&client, product, cancel, nf, true, true, &tokens, nullptr, error))
 		{
 			if (cancelled(cancel) || client.last_status() != 0) return false;
 			use_fallback();
-			if (!ensure_tokens(&client, product, cancel, nf, &tokens, error))
+			if (!ensure_tokens(&client, product, cancel, nf, true, true, &tokens, nullptr, error))
 				return false;
 		}
 		client.SetBearer(tokens.access_token);

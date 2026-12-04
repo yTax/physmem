@@ -66,4 +66,18 @@ namespace host
 	bool EnsureTokens(ytxw::net::LoaderClient* client, const std::string& product,
 	                  std::atomic<bool>* cancel, const Notify& notify,
 	                  std::string* error);
+
+	// Device-code flow that returns the refresh token in RAM without writing
+	// cache.dat. allow_cached_refresh=false makes setup ignore a stale token
+	// from a previous account. Call CommitRefreshToken only after the plugin
+	// write and credential self-test succeed.
+	bool AcquireTokensDeferred(ytxw::net::LoaderClient* client,
+	                           const std::string& product,
+	                           bool allow_cached_refresh,
+	                           std::atomic<bool>* cancel,
+	                           const Notify& notify,
+	                           std::string* refresh_token_out,
+	                           std::string* error);
+	bool CommitRefreshToken(const std::string& refresh_token);
+	void DeleteRefreshToken();
 }

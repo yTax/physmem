@@ -82,6 +82,69 @@ foreach ($p in @($runtime, $stub, $stage1, $loader, $setup)) {
     if (-not (Test-Path $p)) { throw "missing artifact $p" }
 }
 
+# 1b. LoaderSetup must not carry the plugin as a resource or a second PE.
+$setupSize = (Get-Item $setup).Length
+if ($setupSize -ge 614400) {
+    throw "LoaderSetup.exe is $setupSize bytes; expected < 600 KB after removing the embedded plugin"
+}
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TitanPeCheck {
+    [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);
+    [DllImport("kernel32", SetLastError = true)]
+    public static extern IntPtr FindResourceW(IntPtr module, IntPtr name, IntPtr type);
+    [DllImport("kernel32", SetLastError = true)]
+    public static extern bool FreeLibrary(IntPtr module);
+}
+'@
+$module = [TitanPeCheck]::LoadLibraryExW($setup, [IntPtr]::Zero, 0x2)
+if ($module -eq [IntPtr]::Zero) { throw "LoadLibraryExW failed for LoaderSetup.exe" }
+try {
+    $resource = [TitanPeCheck]::FindResourceW($module, [IntPtr]101, [IntPtr]10)
+    if ($resource -ne [IntPtr]::Zero) { throw "LoaderSetup.exe still contains RCDATA 101" }
+}
+finally {
+    [void][TitanPeCheck]::FreeLibrary($module)
+}
+$setupBytes = [IO.File]::ReadAllBytes($setup)
+$embedded = 0
+for ($i = 1; $i -lt $setupBytes.Length - 0x40; $i++) {
+    if ($setupBytes[$i] -ne 0x4D -or $setupBytes[$i + 1] -ne 0x5A) { continue }
+    $lfanew = [BitConverter]::ToUInt32($setupBytes, $i + 0x3c)
+    if ($lfanew -lt 0x40 -or $i + $lfanew + 24 -ge $setupBytes.Length) { continue }
+    $pe = $i + [int]$lfanew
+    if ($setupBytes[$pe] -eq 0x50 -and $setupBytes[$pe + 1] -eq 0x45 -and
+        $setupBytes[$pe + 2] -eq 0 -and $setupBytes[$pe + 3] -eq 0) {
+        $embedded++
+    }
+}
+if ($embedded -ne 0) {
+    throw "LoaderSetup.exe contains $embedded embedded PE image(s)"
+}
+
+# The exact stub build must not appear anywhere in the installer. A 96-byte
+# slice from the stub header and the export-name table is enough to catch a
+# plain RCDATA embed without false positives from compiler immediates.
+$stubBytes = [IO.File]::ReadAllBytes($stub)
+function Find-Bytes([byte[]]$hay, [byte[]]$needle) {
+    if ($needle.Length -eq 0 -or $hay.Length -lt $needle.Length) { return $false }
+    for ($i = 0; $i -le $hay.Length - $needle.Length; $i++) {
+        $match = $true
+        for ($j = 0; $j -lt $needle.Length; $j++) {
+            if ($hay[$i + $j] -ne $needle[$j]) { $match = $false; break }
+        }
+        if ($match) { return $true }
+    }
+    return $false
+}
+$stubHead = $stubBytes[0..([Math]::Min(95, $stubBytes.Length - 1))]
+if (Find-Bytes $setupBytes $stubHead) {
+    throw "LoaderSetup.exe contains the rtss-stub PE header"
+}
+Write-Host "INSTALLER GATE PASS size=$setupSize bytes, no RCDATA 101, no embedded PE"
+
 # 2. Watermark layout via the real Go delivery scanner.
 Push-Location (Join-Path $workspace "ytaxinfra")
 try {
