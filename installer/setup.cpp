@@ -393,8 +393,32 @@ namespace
 
 	bool enable_plugin(const std::wstring& rtss_dir)
 	{
-		SHCreateDirectoryExW(nullptr, (rtss_dir + L"\\Profiles").c_str(), nullptr);
-		const std::wstring config = rtss_dir + L"\\Profiles\\Config";
+		const std::wstring profiles = rtss_dir + L"\\Profiles";
+		SHCreateDirectoryExW(nullptr, profiles.c_str(), nullptr);
+		const std::wstring config = profiles + L"\\Config";
+
+		// RTSS expects its full default settings block. A Config that only
+		// holds [Plugins] (as 1.5.2 and earlier wrote) leaves the hook state at
+		// zero values; on the next start RTSS was observed faulting inside
+		// D3D12Core. Seed the template RTSS ships with instead.
+		wchar_t probe[8] = {};
+		const bool have_settings =
+			GetPrivateProfileSectionW(L"Settings", probe, 8, config.c_str()) > 0;
+		if (!have_settings)
+		{
+			const std::wstring templ = rtss_dir + L"\\ProfileTemplates\\Config";
+			if (GetFileAttributesW(templ.c_str()) != INVALID_FILE_ATTRIBUTES)
+				CopyFileW(templ.c_str(), config.c_str(), FALSE);
+		}
+
+		// Hook offsets are a cache keyed to the exact system DLLs. Entries
+		// written by a previous crashed or older run can be stale; RTSS
+		// rebuilds them on demand.
+		WritePrivateProfileStringW(L"FnOffsetCache", nullptr, nullptr,
+			config.c_str());
+		WritePrivateProfileStringW(L"FnOffsetCache64", nullptr, nullptr,
+			config.c_str());
+
 		// Remove the 1.5.1 plugin name so an old copy cannot load next to the
 		// renamed plugin after an update.
 		WritePrivateProfileStringW(L"Plugins", L"OverlayUtility.dll", nullptr,
