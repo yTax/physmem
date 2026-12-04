@@ -20,6 +20,7 @@ namespace installer
 		kUnauthorized = 11,
 		kVersionRejected = 12,
 		kRateLimited = 13,
+		kForbidden = 14,
 		kManifestInvalid = 20,
 		kEnvelopeOpen = 30,
 		kMetadataMismatch = 31,

@@ -50,6 +50,15 @@ namespace installer
 			}
 			return true;
 		}
+
+		PluginStepCode forbidden_code(ytxw::net::LoaderClient* client,
+		                              const ytxw::net::PluginManifestInfo& manifest)
+		{
+			if (manifest.min_installer_code > kInstallerVersionCode ||
+				client->last_body().find("version_rejected") != std::string::npos)
+				return PluginStepCode::kVersionRejected;
+			return PluginStepCode::kForbidden;
+		}
 	}
 
 	bool FetchAndVerifyPlugin(ytxw::net::LoaderClient* client,
@@ -85,13 +94,15 @@ namespace installer
 		{
 			PluginStepCode code = PluginStepCode::kTransport;
 			if (client->last_status() == 401) code = PluginStepCode::kUnauthorized;
-			else if (client->last_status() == 403) code = PluginStepCode::kVersionRejected;
+			else if (client->last_status() == 403) code = forbidden_code(client, manifest);
 			else if (client->last_status() == 429) code = PluginStepCode::kRateLimited;
 			else if (client->last_status() == 0) code = PluginStepCode::kTransport;
 			else code = PluginStepCode::kManifestInvalid;
 			emit("plugin_manifest", false, code);
 			if (code == PluginStepCode::kVersionRejected)
 				return finish(code, L"This setup program is out of date. Download the latest setup program from the portal.");
+			if (code == PluginStepCode::kForbidden)
+				return finish(code, L"Your license or Discord link is not active right now, or maintenance is in progress.");
 			if (code == PluginStepCode::kRateLimited)
 				return finish(code, L"Too many setup attempts. Wait a minute and click Complete Setup again.");
 			if (code == PluginStepCode::kUnauthorized)
@@ -111,12 +122,14 @@ namespace installer
 		{
 			PluginStepCode code = PluginStepCode::kTransport;
 			if (client->last_status() == 401) code = PluginStepCode::kUnauthorized;
-			else if (client->last_status() == 403) code = PluginStepCode::kVersionRejected;
+			else if (client->last_status() == 403) code = forbidden_code(client, manifest);
 			else if (client->last_status() == 429) code = PluginStepCode::kRateLimited;
 			else if (client->last_status() == 404) code = PluginStepCode::kManifestInvalid;
 			emit("plugin_download", false, code);
 			if (code == PluginStepCode::kVersionRejected)
 				return finish(code, L"This setup program is out of date. Download the latest setup program from the portal.");
+			if (code == PluginStepCode::kForbidden)
+				return finish(code, L"Your license or Discord link is not active right now, or maintenance is in progress.");
 			if (code == PluginStepCode::kUnauthorized)
 				return finish(code, L"That setup code expired or was revoked. Copy a fresh code from the portal.");
 			if (code == PluginStepCode::kRateLimited)

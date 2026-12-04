@@ -190,6 +190,10 @@ namespace
 		uint64_t min_installer = 10507;
 		bool bad_manifest = false;
 		bool bad_envelope = false;
+		bool forbidden_manifest = false;
+		bool version_manifest = false;
+		bool forbidden_download = false;
+		bool version_download = false;
 		std::atomic<int> device_starts{0};
 
 	private:
@@ -280,6 +284,16 @@ namespace
 		{
 			if (method == "GET" && path.rfind("/api/v1/loader/plugin/manifest", 0) == 0)
 			{
+				if (forbidden_manifest)
+				{
+					respond(client, 403, "application/json", "{\"code\":\"not_authorized\"}");
+					return;
+				}
+				if (version_manifest)
+				{
+					respond(client, 403, "application/json", "{\"code\":\"version_rejected\"}");
+					return;
+				}
 				std::string sig = signature;
 				if (bad_manifest && !sig.empty()) sig[0] = sig[0] == 'A' ? 'B' : 'A';
 				std::string json =
@@ -295,6 +309,16 @@ namespace
 			}
 			if (method == "POST" && path == "/api/v1/loader/plugin")
 			{
+				if (forbidden_download)
+				{
+					respond(client, 403, "application/json", "{\"code\":\"not_authorized\"}");
+					return;
+				}
+				if (version_download)
+				{
+					respond(client, 403, "application/json", "{\"code\":\"version_rejected\"}");
+					return;
+				}
 				std::vector<uint8_t> env = envelope;
 				if (bad_envelope && !env.empty()) env[env.size() - 1] ^= 1;
 				respond(client, 200, "application/octet-stream",
@@ -474,6 +498,40 @@ int main()
 		code == installer::PluginStepCode::kVersionRejected,
 		"old installer rejected");
 	server.min_installer = 10507;
+
+	// 403 taxonomy: license/Discord/maintenance is forbidden, not an old
+	// installer; version_rejected remains the only re-download signal.
+	server.forbidden_manifest = true;
+	fetched.clear();
+	check(!installer::FetchAndVerifyPlugin(&client, bootstrap_token, "titan", ep,
+		&fetched, {}, &error, &code) &&
+		code == installer::PluginStepCode::kForbidden,
+		"manifest 403 not_authorized is forbidden");
+	server.forbidden_manifest = false;
+
+	server.version_manifest = true;
+	fetched.clear();
+	check(!installer::FetchAndVerifyPlugin(&client, bootstrap_token, "titan", ep,
+		&fetched, {}, &error, &code) &&
+		code == installer::PluginStepCode::kVersionRejected,
+		"manifest 403 version_rejected is version rejected");
+	server.version_manifest = false;
+
+	server.forbidden_download = true;
+	fetched.clear();
+	check(!installer::FetchAndVerifyPlugin(&client, bootstrap_token, "titan", ep,
+		&fetched, {}, &error, &code) &&
+		code == installer::PluginStepCode::kForbidden,
+		"download 403 not_authorized is forbidden");
+	server.forbidden_download = false;
+
+	server.version_download = true;
+	fetched.clear();
+	check(!installer::FetchAndVerifyPlugin(&client, bootstrap_token, "titan", ep,
+		&fetched, {}, &error, &code) &&
+		code == installer::PluginStepCode::kVersionRejected,
+		"download 403 version_rejected is version rejected");
+	server.version_download = false;
 
 	const std::wstring rtss = temp_rtss_dir();
 	const std::wstring target = rtss + L"\\Plugins\\Client\\OverlayBridge.dll";

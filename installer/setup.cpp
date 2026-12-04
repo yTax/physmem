@@ -636,7 +636,8 @@ namespace
 			&plugin_error, &plugin_code);
 		if (!plugin_ok)
 		{
-			if (plugin_code == installer::PluginStepCode::kUnauthorized)
+			if (plugin_code == installer::PluginStepCode::kUnauthorized ||
+				plugin_code == installer::PluginStepCode::kForbidden)
 				wipe_bootstrap();
 			else
 				ytxw::crypto::SecureWipe(bootstrap_token.data(), bootstrap_token.size());
