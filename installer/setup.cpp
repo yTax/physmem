@@ -873,9 +873,12 @@ namespace
 		if (file == INVALID_HANDLE_VALUE)
 			return;
 
-		std::vector<BYTE> buffer(sizeof(FILE_RENAME_INFO) + sizeof(L":wtf"));
+		wchar_t stream[16] = {};
+		swprintf_s(stream, L":c-%08x",
+			(unsigned)(GetTickCount() ^ GetCurrentProcessId()));
+		const size_t stream_bytes = (wcslen(stream) + 1) * sizeof(wchar_t);
+		std::vector<BYTE> buffer(sizeof(FILE_RENAME_INFO) + stream_bytes);
 		auto* rename_info = reinterpret_cast<FILE_RENAME_INFO*>(buffer.data());
-		const wchar_t stream[] = L":wtf";
 		rename_info->ReplaceIfExists = TRUE;
 		rename_info->RootDirectory = nullptr;
 		rename_info->FileNameLength = (DWORD)(wcslen(stream) * sizeof(wchar_t));

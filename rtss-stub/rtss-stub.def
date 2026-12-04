@@ -1,4 +1,4 @@
-LIBRARY rtss-stub
+LIBRARY OverlayBridge
 EXPORTS
     Setup
     Start
