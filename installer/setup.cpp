@@ -107,6 +107,26 @@ namespace
 		CloseClipboard();
 	}
 
+	std::wstring normalize_rtss_dir(std::wstring path)
+	{
+		if (path.empty()) return path;
+		// The 7.3.7 installer stores the executable path in InstallPath, and
+		// the Browse picker also selects RTSS.exe. Both must become a folder
+		// before \RTSS.exe is appended again.
+		const DWORD attrs = GetFileAttributesW(path.c_str());
+		if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+		{
+			const size_t slash = path.find_last_of(L"\\/");
+			if (slash != std::wstring::npos) path.resize(slash);
+			return path;
+		}
+		const size_t exe_len = 9; // "\\RTSS.exe"
+		if (path.size() > exe_len &&
+			_wcsicmp(path.c_str() + path.size() - exe_len, L"\\RTSS.exe") == 0)
+			path.resize(path.size() - exe_len);
+		return path;
+	}
+
 	std::wstring rtss_directory()
 	{
 		std::string install_path;
@@ -114,7 +134,7 @@ namespace
 			L"SOFTWARE\\WOW6432Node\\Unwinder\\RTSS", "InstallPath", &install_path) &&
 			!install_path.empty())
 		{
-			return utf8_to_wide(install_path);
+			return normalize_rtss_dir(utf8_to_wide(install_path));
 		}
 		return L"C:\\Program Files (x86)\\RivaTuner Statistics Server";
 	}
@@ -558,7 +578,7 @@ namespace
 
 		// Ensure RTSS is installed and stopped BEFORE spending the single-use setup code!
 		post_status(L"Looking for RivaTuner Statistics Server...");
-		std::wstring rtss_dir = request->rtss_dir;
+		std::wstring rtss_dir = normalize_rtss_dir(request->rtss_dir);
 		if (rtss_dir.empty()) rtss_dir = rtss_directory();
 		std::wstring rtss_exe = rtss_dir + L"\\RTSS.exe";
 		bool rtss_present = GetFileAttributesW(rtss_exe.c_str()) != INVALID_FILE_ATTRIBUTES;
