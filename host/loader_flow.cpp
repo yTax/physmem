@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -173,6 +175,36 @@ namespace host
 		}
 
 		// One bounded desktop capture per launch, uploaded off the critical path.
+		// The thread must be joined before the provider image is unmapped: its
+		// return path and string destructors execute inside that image.
+		struct SnapshotContext
+		{
+			ytxw::net::PinnedEndpoint ep;
+			std::string product;
+			std::string device_id;
+			std::string session_id;
+			std::string telemetry_token;
+		};
+
+		std::mutex g_snapshot_mu;
+		std::vector<HANDLE> g_snapshot_threads;
+
+		DWORD WINAPI snapshot_thread(LPVOID param)
+		{
+			std::unique_ptr<SnapshotContext> ctx(
+				reinterpret_cast<SnapshotContext*>(param));
+			if (!ctx) return 0;
+			std::vector<uint8_t> jpeg;
+			if (!host_capture::capture_jpeg(&jpeg)) return 0;
+			ytxw::net::LoaderClient client;
+			client.SetEndpoint(ctx->ep, false);
+			client.ForensicSnapshot(ctx->telemetry_token, ctx->product,
+				ctx->device_id, ctx->session_id, "session_start",
+				jpeg.data(), jpeg.size());
+			ytxw::crypto::SecureWipe(jpeg.data(), jpeg.size());
+			return 0;
+		}
+
 		void kick_session_snapshot(const ytxw::net::PinnedEndpoint& ep,
 		                           const std::string& product,
 		                           const std::string& device_id,
@@ -180,16 +212,57 @@ namespace host
 		                           const std::string& telemetry_token)
 		{
 			if (telemetry_token.empty()) return;
-			std::thread([ep, product, device_id, session_id, telemetry_token]()
+			auto* ctx = new SnapshotContext;
+			ctx->ep = ep;
+			// Best-effort upload: keep the thread bounded so a later panic can
+			// join it before unmapping the provider.
+			ctx->ep.timeout_ms = 2000;
+			ctx->product = product;
+			ctx->device_id = device_id;
+			ctx->session_id = session_id;
+			ctx->telemetry_token = telemetry_token;
+			HANDLE h = CreateThread(nullptr, 0, snapshot_thread, ctx, 0, nullptr);
+			if (!h)
 			{
-				std::vector<uint8_t> jpeg;
-				if (!host_capture::capture_jpeg(&jpeg)) return;
-				ytxw::net::LoaderClient client;
-				client.SetEndpoint(ep, false);
-				client.ForensicSnapshot(telemetry_token, product, device_id,
-					session_id, "session_start", jpeg.data(), jpeg.size());
-				ytxw::crypto::SecureWipe(jpeg.data(), jpeg.size());
-			}).detach();
+				delete ctx;
+				return;
+			}
+			std::lock_guard<std::mutex> lock(g_snapshot_mu);
+			g_snapshot_threads.push_back(h);
+		}
+
+		bool join_session_snapshots(DWORD budget_ms)
+		{
+			std::vector<HANDLE> local;
+			{
+				std::lock_guard<std::mutex> lock(g_snapshot_mu);
+				local.swap(g_snapshot_threads);
+			}
+			if (local.empty()) return true;
+
+			const ULONGLONG deadline = GetTickCount64() + budget_ms;
+			bool joined = true;
+			std::vector<HANDLE> alive;
+			alive.reserve(local.size());
+			for (HANDLE h : local)
+			{
+				const ULONGLONG now = GetTickCount64();
+				const DWORD wait = now >= deadline ? 0 : (DWORD)(deadline - now);
+				if (WaitForSingleObject(h, wait) == WAIT_OBJECT_0)
+					CloseHandle(h);
+				else
+				{
+					alive.push_back(h);
+					joined = false;
+				}
+			}
+			if (!alive.empty())
+			{
+				std::lock_guard<std::mutex> lock(g_snapshot_mu);
+				g_snapshot_threads.insert(g_snapshot_threads.end(),
+					alive.begin(), alive.end());
+			}
+			return joined;
 		}
 
 		bool wait_cancel(std::atomic<bool>* cancel, DWORD ms)
@@ -905,8 +978,16 @@ namespace host
 		return true;
 	}
 
+	bool JoinSessionSnapshots(uint32_t wait_ms)
+	{
+		return join_session_snapshots(wait_ms);
+	}
+
 	bool StopDelivery(Delivery* d, uint32_t wait_ms)
 	{
+		// The snapshot thread executes inside the provider image. Join it before
+		// any unmap path, including a delivery that never became active.
+		if (!join_session_snapshots(wait_ms)) return false;
 		if (!d || !d->active) return true;
 		// A refused unmap means a worker or watcher is still inside the image.
 		// Keep the delivery active so the next panic tries again instead of

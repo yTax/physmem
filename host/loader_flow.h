@@ -61,6 +61,10 @@ namespace host
 	// Signals the mapped runtime stop hook and releases .pdata/image memory.
 	bool StopDelivery(Delivery* d, uint32_t wait_ms = 900);
 
+	// Joins the best-effort session snapshot thread before the provider image
+	// is unmapped. Returns false while it can still execute mapped code.
+	bool JoinSessionSnapshots(uint32_t wait_ms = 900);
+
 	// Runs (or refreshes) the device-code flow against a client that already has
 	// its endpoint set. Persists the DPAPI cache.dat on success.
 	bool EnsureTokens(ytxw::net::LoaderClient* client, const std::string& product,

@@ -22,6 +22,7 @@ namespace
 	std::atomic<bool> g_started{ false };
 	std::atomic<bool> g_cleanup_done{ false };
 	std::atomic<bool> g_all_stopped{ false };
+	std::atomic<bool> g_engine_initialized{ false };
 	YtxwSessionHandoff g_handoff{};
 	HANDLE g_cheat_thread = nullptr;
 	std::atomic<int> g_probe_state{ 0 };
@@ -195,7 +196,11 @@ namespace
 	auto restore_and_join() -> bool
 	{
 		if (auto fn = features::exploits::actions::config_shutdown) fn();
-		game::cleanup::restore_all();
+		// A start failure can exit before the engine or any feature was
+		// initialized; running feature teardown against that state faults in a
+		// mapped x86 image where stack SEH is unavailable.
+		if (g_engine_initialized.load(std::memory_order_acquire))
+			game::cleanup::restore_all();
 
 		// Keep this thread alive until every worker and the watcher really
 		// exited. PanicUnmap calls PluginShutdown and refuses to free the
@@ -282,6 +287,7 @@ namespace
 		}
 
 		globals::engine::initialize(nullptr);
+		g_engine_initialized.store(true, std::memory_order_release);
 		reinject::attach();
 		if (runtime::should_stop())
 		{

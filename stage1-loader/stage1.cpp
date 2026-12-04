@@ -179,6 +179,8 @@ extern "C" __declspec(dllexport) bool ProviderClose(void*)
 		if (!g_delivery_stopped.load(std::memory_order_acquire))
 		{
 			std::lock_guard<std::mutex> lock(g_delivery_mu);
+			if (!host::JoinSessionSnapshots(900))
+				return false;
 			if (!g_delivery.active)
 			{
 				g_delivery_stopped.store(true, std::memory_order_release);
