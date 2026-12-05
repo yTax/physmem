@@ -198,7 +198,7 @@ void c_config::init_config()
         add_option<checkbox_t>    ("Menu Key",                     false, false);
         if (auto c = std::get_if<checkbox_t>(&options["Menu Key"]))
             if (c->key_data.key == 0)
-                c->key_data.key = ImGuiKey_MouseMiddle;
+                c->key_data.key = ImGuiKey_H;
 
         add_option<checkbox_t>    ("Panic Key",                    false, false);
 

@@ -868,7 +868,7 @@ inline auto target_wheels() -> bool
 		inline auto menu_key_vk() -> int
 		{
 			int k = menu_key_imgui();
-			if (k == 0) return 0x04;
+			if (k == 0) return 'H';
 			if (k >= ImGuiKey_A    && k <= ImGuiKey_Z)    return 'A' + (k - ImGuiKey_A);
 			if (k >= ImGuiKey_0    && k <= ImGuiKey_9)    return '0' + (k - ImGuiKey_0);
 			if (k >= ImGuiKey_F1   && k <= ImGuiKey_F12)  return 0x70 + (k - ImGuiKey_F1);

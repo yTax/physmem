@@ -57,6 +57,13 @@ namespace sections
 			inline std::vector<entry_t>    cache;
 			inline uint64_t                cache_at = 0;
 			inline std::string             last_error;
+			inline std::string             active_config_id;
+			inline std::string             active_config_name;
+			inline std::string             last_saved_body;
+			inline uint64_t                last_autosave_ms = 0;
+			inline uint64_t                last_autosave_check_ms = 0;
+			inline std::atomic<bool>       autosave_in_flight { false };
+			inline std::atomic<bool>       autoload_ready { false };
 			inline bool                    keep_binds = true;
 			inline std::unordered_map<std::string, int> profile_keybinds;
 			inline std::atomic<bool>       stopping { false };
@@ -78,7 +85,7 @@ namespace sections
 						mutation_cv.wait(lock, [] {
 							return mutation_quit || !mutation_jobs.empty();
 						});
-						if (mutation_quit && mutation_jobs.empty()) return;
+						if (mutation_quit) return;
 						job = std::move(mutation_jobs.front());
 						mutation_jobs.pop_front();
 					}
@@ -347,11 +354,18 @@ namespace sections
 				}
 				in.title = save_title;
 				in.visibility = "private";
+				in.autoload = true;
 				in.body = serialize_current();
 				if (out_created) *out_created = created;
+				{
+					std::lock_guard<std::mutex> lk(cache_mu);
+					last_saved_body = in.body;
+					last_autosave_ms = (uint64_t)GetTickCount64();
+				}
 
 				return post_mutation([in]()
 				{
+					if (stopping.load(std::memory_order_acquire)) return;
 					cloud_configs::Entry saved;
 					std::string err;
 					if (!cloud_configs::save(in, &saved, &err))
@@ -361,11 +375,17 @@ namespace sections
 						return;
 					}
 					saved.marketplace = false;
+					saved.autoload = true;
 					entry_t cached = to_entry(saved);
 					{
 						std::lock_guard<std::mutex> lk(cache_mu);
 						auto kb = profile_keybinds.find(cached.name);
 						if (kb != profile_keybinds.end()) cached.keybind = kb->second;
+						for (auto& item : cache)
+							if (!item.marketplace) item.autoload = false;
+						active_config_id = cached.id;
+						active_config_name = cached.name;
+						last_saved_body = in.body;
 					}
 					upsert_cached_entry(cached);
 					invalidate();
@@ -401,11 +421,27 @@ namespace sections
 				});
 			}
 
+			inline auto set_autoload(const std::string& name, bool on) -> bool;
+
 			inline auto load_config(const std::string& name) -> bool
 			{
 				cloud_configs::Entry e;
 				if (!lookup_entry(name, &e)) return false;
-				return deserialize_apply(e.body, e.marketplace);
+				if (!deserialize_apply(e.body, e.marketplace)) return false;
+				if (!e.marketplace)
+				{
+					const std::string resolved_name = e.title.empty() ? name : e.title;
+					const std::string snapshot = serialize_current();
+					{
+						std::lock_guard<std::mutex> lk(cache_mu);
+						active_config_id = e.id;
+						active_config_name = resolved_name;
+						last_saved_body = snapshot;
+					}
+					if (!e.autoload && !e.id.empty())
+						set_autoload(resolved_name, true);
+				}
+				return true;
 			}
 
 			inline auto delete_config(const std::string& name) -> bool
@@ -416,6 +452,11 @@ namespace sections
 				const std::string id = e->id;
 				{
 					std::lock_guard<std::mutex> lk(cache_mu);
+					if (active_config_id == id)
+					{
+						active_config_id.clear();
+						active_config_name.clear();
+					}
 					cache.erase(std::remove_if(cache.begin(), cache.end(),
 						[&](const entry_t& item) { return item.id == id; }), cache.end());
 				}
@@ -444,6 +485,7 @@ namespace sections
 				const bool favorite = e->favorite;
 				{
 					std::lock_guard<std::mutex> lk(cache_mu);
+					if (active_config_id == id) active_config_name = new_name;
 					for (auto& item : cache)
 						if (item.id == id) item.name = new_name;
 				}
@@ -531,7 +573,11 @@ namespace sections
 			{
 				auto idx = peek_index();
 				for (const auto& e : idx)
-					if (e.autoload) return e.name;
+					if (!e.marketplace && e.autoload) return e.name;
+				// Server lists owned configs newest-first (updated_at DESC);
+				// fall back to the most recently updated owned profile.
+				for (const auto& e : idx)
+					if (!e.marketplace) return e.name;
 				return {};
 			}
 
@@ -540,10 +586,125 @@ namespace sections
 			inline auto autoload_if_set() -> bool
 			{
 				if (autoload_done.exchange(true)) return false;
-				refresh(true);
+				if (!refresh(true)) return false;
 				auto name = get_autoload_name();
-				if (name.empty()) return false;
-				return load_config(name);
+				bool loaded = false;
+				if (!name.empty())
+				{
+					loaded = load_config(name);
+					if (!loaded) return false;
+				}
+				else
+				{
+					const std::string baseline = serialize_current();
+					std::lock_guard<std::mutex> lk(cache_mu);
+					last_saved_body = baseline;
+				}
+				autoload_ready.store(true, std::memory_order_release);
+				return loaded;
+			}
+
+			// Debounced cloud autosave called from the overlay thread. Keeps
+			// the active owned profile synced (or creates private "Default"
+			// on first change) while staying strictly below the 30/15m write
+			// limit and never delaying Panic teardown.
+			inline auto tick_autosave(bool menu_closed_now) -> void
+			{
+				if (stopping.load(std::memory_order_acquire)) return;
+				if (!autoload_ready.load(std::memory_order_acquire)) return;
+				if (autosave_in_flight.load(std::memory_order_acquire)) return;
+				if (!cloud_configs::available()) return;
+
+				constexpr uint64_t kAutosaveCooldownMs = 35000;
+				constexpr uint64_t kPollIntervalMs     = 5000;
+				const uint64_t now_ms = (uint64_t)GetTickCount64();
+
+				if (last_autosave_ms != 0 && (now_ms - last_autosave_ms) < kAutosaveCooldownMs)
+					return;
+				if (!menu_closed_now && last_autosave_check_ms != 0 &&
+					(now_ms - last_autosave_check_ms) < kPollIntervalMs)
+					return;
+				last_autosave_check_ms = now_ms;
+
+				const std::string body = serialize_current();
+				cloud_configs::Entry in;
+				{
+					std::lock_guard<std::mutex> lk(cache_mu);
+					if (body == last_saved_body) return;
+
+					const entry_t* target = nullptr;
+					if (!active_config_id.empty())
+					{
+						for (const auto& item : cache)
+						{
+							if (!item.marketplace && item.id == active_config_id)
+							{
+								target = &item;
+								break;
+							}
+						}
+					}
+					if (!target)
+					{
+						for (const auto& item : cache)
+						{
+							if (!item.marketplace && item.name == "Default")
+							{
+								target = &item;
+								break;
+							}
+						}
+					}
+					if (target)
+					{
+						in.id = target->id;
+						in.title = target->name;
+						in.favorite = target->favorite;
+					}
+					else
+					{
+						in.title = "Default";
+					}
+					in.visibility = "private";
+					in.autoload = true;
+					in.body = body;
+				}
+
+				bool expected = false;
+				if (!autosave_in_flight.compare_exchange_strong(expected, true)) return;
+				last_autosave_ms = now_ms;
+
+				const bool queued = post_mutation([in]()
+				{
+					struct FlightReset {
+						~FlightReset() { autosave_in_flight.store(false, std::memory_order_release); }
+					} reset_guard;
+
+					if (stopping.load(std::memory_order_acquire)) return;
+					cloud_configs::Entry saved;
+					std::string err;
+					if (!cloud_configs::save(in, &saved, &err))
+					{
+						set_error(err);
+						return;
+					}
+					saved.marketplace = false;
+					saved.autoload = true;
+					entry_t cached = to_entry(saved);
+					{
+						std::lock_guard<std::mutex> lk(cache_mu);
+						auto kb = profile_keybinds.find(cached.name);
+						if (kb != profile_keybinds.end()) cached.keybind = kb->second;
+						for (auto& item : cache)
+							if (!item.marketplace) item.autoload = false;
+						active_config_id = cached.id;
+						active_config_name = cached.name;
+						last_saved_body = in.body;
+					}
+					upsert_cached_entry(cached);
+				});
+				if (!queued)
+					autosave_in_flight.store(false, std::memory_order_release);
 			}
 
 			inline auto clipboard_set(const std::string& text) -> bool

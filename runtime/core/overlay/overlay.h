@@ -1035,6 +1035,7 @@ namespace overlay
 				{
 					int menu_key_vk = settings::misc::menu_key_vk();
 					static bool menu_key_was_down = false;
+					bool menu_closed_now = false;
 					const bool menu_key_now_down =
 						(import::call::get_async_key_state(menu_key_vk) & 0x8000) != 0
 #ifdef CLIENT_DEV_LOCAL
@@ -1055,6 +1056,7 @@ namespace overlay
 						}
 						else
 						{
+							menu_closed_now = true;
 							overlay::window::apply_ex_style(hOver, overlay::window::ex_click_through);
 							if (hGame) SetForegroundWindow(hGame);
 						}
@@ -1067,6 +1069,9 @@ namespace overlay
 					{
 						menu_key_was_down = false;
 					}
+
+					if (auto fn = features::exploits::actions::config_tick)
+						fn(menu_closed_now);
 
 					overlay::utils::io->MouseDrawCursor =
 						overlay::utils::menu_opened && game_active

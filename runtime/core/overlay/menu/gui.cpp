@@ -15,6 +15,9 @@ namespace
 			features::exploits::actions::config_shutdown = []() {
 				sections::configs::backend::shutdown();
 			};
+			features::exploits::actions::config_tick = [](bool menu_closed_now) {
+				sections::configs::backend::tick_autosave(menu_closed_now);
+			};
 		}
 	};
 	inline config_autoload_binder _config_autoload_binder{};

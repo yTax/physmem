@@ -251,7 +251,9 @@ namespace cloud_configs
 				bytes.assign(body.begin(), body.end());
 				req = &bytes;
 			}
-			if (!ytxw::net::PinnedRequest(method, s.endpoint, path.c_str(), req,
+			ytxw::net::PinnedEndpoint ep = s.endpoint;
+			if (ep.timeout_ms == 0) ep.timeout_ms = 2500;
+			if (!ytxw::net::PinnedRequest(method, ep, path.c_str(), req,
 			                              headers, false, out))
 			{
 				if (error) *error = "transport";
