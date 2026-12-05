@@ -159,6 +159,7 @@ namespace fivem
 
 #include <core/overlay/monitors.h>
 #include <core/overlay/stream_proof.h>
+#include <core/overlay/nvidia_capture.h>
 #include <core/overlay/projector.h>
 
 #include <core/game/runtime_slots.h>

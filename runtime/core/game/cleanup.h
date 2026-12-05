@@ -27,6 +27,7 @@ namespace game::cleanup
 		TITAN_SEH_TRY { features::exploits::weapon::apply_weapon_size_off(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 		TITAN_SEH_TRY { features::exploits::no_recoil_bypass::restore(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 
+		TITAN_SEH_TRY { nvidia_capture::shutdown(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 		TITAN_SEH_TRY { stream_proof::cleanup(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 
 		TITAN_SEH_TRY { async_invoker::stop(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
@@ -54,6 +55,7 @@ namespace game::cleanup
 	{
 		// Clear the capture affinity before hiding. A scanner that runs
 		// between the hide and restore_all must not catch a live WDA flag.
+		TITAN_SEH_TRY { nvidia_capture::shutdown(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 		TITAN_SEH_TRY { stream_proof::force_off(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 
 		if (HWND h = globals::def::overlay_window)

@@ -755,6 +755,7 @@ namespace overlay
 	{
 		if (g_overlay_shutdown_done.exchange(true)) return;
 
+		nvidia_capture::shutdown();
 		overlay::projector::stop();
 		for (int i = 0; i < 10 && overlay::projector::alive.load(std::memory_order_acquire); ++i)
 			Sleep(5);
@@ -795,6 +796,7 @@ namespace overlay
 	auto initialize() -> bool
 	{
 		stream_proof::reset();
+		nvidia_capture::reset();
 
 		if (!overlay::window::create())
 		{
@@ -936,6 +938,9 @@ namespace overlay
 				font->update();
 				cfg->process_keybinds();
 				stream_proof::sync();
+				nvidia_capture::sync(
+					settings::misc::stream_proof() &&
+					stream_proof::applied.load(std::memory_order_acquire));
 				overlay::projector::sync();
 
 				{
