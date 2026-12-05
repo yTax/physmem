@@ -35,6 +35,170 @@ bool check(bool ok, const char *what) {
     return true;
 }
 
+// Stack-parity probes. MSVC x86 only guarantees 4-byte stack alignment, so a
+// wrapper that keeps 64-bit out-parameters in plain locals fails whenever the
+// call site lands on the wrong parity. These thunks run a probe with ESP
+// shifted by 0 or 4 bytes; both variants must succeed.
+using ProbeFn = bool (*)(void *);
+
+extern "C" __declspec(naked) void call_probe_aligned(ProbeFn, void *) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        push dword ptr [ebp + 12]
+        mov eax, dword ptr [ebp + 8]
+        call eax
+        add esp, 4
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}
+
+extern "C" __declspec(naked) void call_probe_shifted(ProbeFn, void *) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        sub esp, 4
+        push dword ptr [ebp + 12]
+        mov eax, dword ptr [ebp + 8]
+        call eax
+        add esp, 4
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}
+
+template <typename Args>
+bool run_probe(bool shifted, ProbeFn probe, Args *args) {
+    if (shifted)
+        call_probe_shifted(probe, args);
+    else
+        call_probe_aligned(probe, args);
+    return args->ok;
+}
+
+struct AllocArgs {
+    HANDLE process;
+    uint64_t *address;
+    size_t size;
+    uint32_t protect;
+    bool ok;
+};
+
+struct RwArgs {
+    HANDLE process;
+    uint64_t address;
+    void *buffer;
+    size_t size;
+    bool ok;
+};
+
+struct ProtectArgs {
+    HANDLE process;
+    uint64_t address;
+    size_t size;
+    uint32_t protect;
+    uint32_t *old_protect;
+    bool ok;
+};
+
+struct ReleaseArgs {
+    HANDLE process;
+    uint64_t address;
+    size_t size;
+    bool ok;
+};
+
+struct QueryArgs {
+    HANDLE process;
+    uint64_t address;
+    ytxw::wow64::MemoryBasicInformation64 *out;
+    bool ok;
+};
+
+struct ThreadArgs {
+    HANDLE process;
+    uint64_t start;
+    uint64_t parameter;
+    HANDLE *thread;
+    bool ok;
+};
+
+struct InfoArgs {
+    HANDLE process;
+    uint32_t info_class;
+    void *info;
+    size_t size;
+    bool ok;
+};
+
+struct ModuleArgs {
+    HANDLE process;
+    const char *name;
+    uint64_t base;
+    bool ok;
+};
+
+bool probe_allocate(void *raw) {
+    AllocArgs *a = (AllocArgs *)raw;
+    a->ok = ytxw::wow64::allocate(a->process, a->address, a->size, a->protect);
+    return a->ok;
+}
+
+bool probe_read(void *raw) {
+    RwArgs *a = (RwArgs *)raw;
+    a->ok = ytxw::wow64::read(a->process, a->address, a->buffer, a->size);
+    return a->ok;
+}
+
+bool probe_write(void *raw) {
+    RwArgs *a = (RwArgs *)raw;
+    a->ok = ytxw::wow64::write(a->process, a->address, a->buffer, a->size);
+    return a->ok;
+}
+
+bool probe_protect(void *raw) {
+    ProtectArgs *a = (ProtectArgs *)raw;
+    a->ok = ytxw::wow64::protect(a->process, a->address, a->size, a->protect,
+                                 a->old_protect);
+    return a->ok;
+}
+
+bool probe_release(void *raw) {
+    ReleaseArgs *a = (ReleaseArgs *)raw;
+    a->ok = ytxw::wow64::release(a->process, a->address, a->size);
+    return a->ok;
+}
+
+bool probe_query(void *raw) {
+    QueryArgs *a = (QueryArgs *)raw;
+    a->ok = ytxw::wow64::query(a->process, a->address, a->out);
+    return a->ok;
+}
+
+bool probe_create_thread(void *raw) {
+    ThreadArgs *a = (ThreadArgs *)raw;
+    a->ok = ytxw::wow64::create_thread(a->process, a->start, a->parameter,
+                                       a->thread);
+    return a->ok;
+}
+
+bool probe_query_information(void *raw) {
+    InfoArgs *a = (InfoArgs *)raw;
+    a->ok = ytxw::wow64::query_information(a->process, a->info_class, a->info,
+                                           a->size);
+    return a->ok;
+}
+
+bool probe_module_base(void *raw) {
+    ModuleArgs *a = (ModuleArgs *)raw;
+    a->base = ytxw::wow64::module_base(a->process, a->name);
+    a->ok = a->base != 0;
+    return a->ok;
+}
+
 } // namespace
 
 int main() {
@@ -121,61 +285,99 @@ int main() {
                     nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC,
                 "PE32+ headers");
 
-    uint64_t remote = 0;
-    ok &= check(ytxw::wow64::allocate(process, &remote, 0x1000,
-                                      PAGE_READWRITE),
-                "allocate in 64-bit target");
-    std::printf("remote=%llx\n", (unsigned long long)remote);
+    for (int parity = 0; parity <= 1; parity++) {
+        const bool shifted = parity != 0;
+        const char *tag = shifted ? "shifted ESP" : "aligned ESP";
+        std::printf("--- stack parity: %s ---\n", tag);
 
-    uint64_t pattern = 0x1122334455667788ull;
-    ok &= check(ytxw::wow64::write(process, remote, &pattern,
-                                   sizeof(pattern)),
-                "write to 64-bit target");
-    uint64_t readback = 0;
-    ok &= check(ytxw::wow64::read(process, remote, &readback,
-                                  sizeof(readback)),
-                "read back from 64-bit target");
-    ok &= check(readback == pattern, "readback matches");
+        uint64_t remote = 0;
+        AllocArgs alloc{process, &remote, 0x1000, PAGE_READWRITE, false};
+        bool alloc_ok = run_probe(shifted, probe_allocate, &alloc) &&
+                        remote != 0;
+        ok &= check(alloc_ok, shifted ? "allocate, shifted ESP"
+                                      : "allocate, aligned ESP");
+        if (!alloc_ok) continue;
+        std::printf("remote=%llx\n", (unsigned long long)remote);
 
-    uint64_t stub = 0;
-    ok &= check(ytxw::wow64::allocate(process, &stub, 0x1000,
-                                      PAGE_EXECUTE_READWRITE),
-                "allocate thread stub");
-    const uint8_t thread_code[3] = {0x33, 0xC0, 0xC3}; // xor eax,eax; ret
-    ok &= check(ytxw::wow64::write(process, stub, thread_code,
-                                   sizeof(thread_code)),
-                "write thread stub");
-    HANDLE thread = nullptr;
-    bool thread_ok =
-        ytxw::wow64::create_thread(process, stub, 0, &thread);
-    if (thread_ok) {
-        WaitForSingleObject(thread, 5000);
-        DWORD exit_code = 0;
-        GetExitCodeThread(thread, &exit_code);
-        std::printf("thread exit=%lx\n", (unsigned long)exit_code);
-        CloseHandle(thread);
+        uint64_t pattern = 0x1122334455667788ull;
+        RwArgs write_args{process, remote, &pattern, sizeof(pattern), false};
+        run_probe(shifted, probe_write, &write_args);
+        ok &= check(write_args.ok, shifted ? "write, shifted ESP"
+                                           : "write, aligned ESP");
+
+        uint64_t readback = 0;
+        RwArgs read_args{process, remote, &readback, sizeof(readback), false};
+        run_probe(shifted, probe_read, &read_args);
+        ok &= check(read_args.ok && readback == pattern,
+                    shifted ? "read, shifted ESP" : "read, aligned ESP");
+
+        uint32_t old_protect = 0;
+        ProtectArgs protect_args{process, remote, 0x1000, PAGE_READONLY,
+                                 &old_protect, false};
+        run_probe(shifted, probe_protect, &protect_args);
+        ok &= check(protect_args.ok && old_protect == PAGE_READWRITE,
+                    shifted ? "protect, shifted ESP"
+                            : "protect, aligned ESP");
+
+        alignas(16) ytxw::wow64::MemoryBasicInformation64 mbi{};
+        QueryArgs query_args{process, remote, &mbi, false};
+        run_probe(shifted, probe_query, &query_args);
+        std::printf("query state=%x protect=%x\n", mbi.State, mbi.Protect);
+        ok &= check(query_args.ok && mbi.State == MEM_COMMIT &&
+                        mbi.Protect == PAGE_READONLY,
+                    shifted ? "query, shifted ESP" : "query, aligned ESP");
+
+        uint64_t stub = 0;
+        AllocArgs stub_alloc{process, &stub, 0x1000, PAGE_EXECUTE_READWRITE,
+                             false};
+        run_probe(shifted, probe_allocate, &stub_alloc);
+        ok &= check(stub_alloc.ok && stub != 0,
+                    shifted ? "allocate thread stub, shifted ESP"
+                            : "allocate thread stub, aligned ESP");
+
+        const uint8_t thread_code[3] = {0x33, 0xC0, 0xC3}; // xor eax,eax; ret
+        RwArgs stub_write{process, stub, (void *)thread_code,
+                          sizeof(thread_code), false};
+        run_probe(shifted, probe_write, &stub_write);
+
+        HANDLE thread = nullptr;
+        ThreadArgs thread_args{process, stub, 0, &thread, false};
+        run_probe(shifted, probe_create_thread, &thread_args);
+        bool thread_exit_ok = false;
+        if (thread_args.ok && thread) {
+            thread_exit_ok =
+                WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0;
+            DWORD exit_code = 1;
+            GetExitCodeThread(thread, &exit_code);
+            thread_exit_ok = thread_exit_ok && exit_code == 0;
+            CloseHandle(thread);
+        }
+        ok &= check(thread_exit_ok, shifted ? "create remote thread, shifted ESP"
+                                            : "create remote thread, aligned ESP");
+        ReleaseArgs stub_release{process, stub, 0x1000, false};
+        run_probe(shifted, probe_release, &stub_release);
+
+        alignas(16) ytxw::wow64::ProcessBasicInformation64 pbi{};
+        InfoArgs info_args{process, 0, &pbi, sizeof(pbi), false};
+        run_probe(shifted, probe_query_information, &info_args);
+        ok &= check(info_args.ok && pbi.PebBaseAddress != 0,
+                    shifted ? "query PBI, shifted ESP"
+                            : "query PBI, aligned ESP");
+
+        // The PEB64 walk also stores 64-bit locals; run it after a known
+        // parity shift to cover module_base/module_size end to end.
+        ModuleArgs module_args{process, "cmd.exe", 0, false};
+        run_probe(shifted, probe_module_base, &module_args);
+        ok &= check(module_args.ok && module_args.base == base,
+                    shifted ? "PEB64 walk, shifted ESP"
+                            : "PEB64 walk, aligned ESP");
+
+        ReleaseArgs release_args{process, remote, 0x1000, false};
+        run_probe(shifted, probe_release, &release_args);
+        std::printf("release=%d\n", release_args.ok ? 1 : 0);
+        ok &= check(release_args.ok, shifted ? "release, shifted ESP"
+                                             : "release, aligned ESP");
     }
-    ok &= check(thread_ok, "create remote thread via 0x33 gate");
-    ytxw::wow64::release(process, stub, 0x1000);
-
-    uint32_t old_protect = 0;
-    bool protected_ok = ytxw::wow64::protect(
-        process, remote, 0x1000, PAGE_READONLY, &old_protect);
-    std::printf("protect=%d old=%x\n", protected_ok ? 1 : 0, old_protect);
-    ok &= check(protected_ok && old_protect == PAGE_READWRITE,
-                "protect via 0x33 gate");
-
-    ytxw::wow64::MemoryBasicInformation64 mbi{};
-    bool query_ok = ytxw::wow64::query(process, remote, &mbi);
-    std::printf("query=%d state=%x protect=%x\n", query_ok ? 1 : 0,
-                mbi.State, mbi.Protect);
-    ok &= check(query_ok && mbi.State == MEM_COMMIT &&
-                    mbi.Protect == PAGE_READONLY,
-                "query via 0x33 gate");
-
-    bool released = ytxw::wow64::release(process, remote, 0x1000);
-    std::printf("release=%d\n", released ? 1 : 0);
-    ok &= check(released, "release via 0x33 gate");
 
     TerminateProcess(target.hProcess, 0);
     CloseHandle(target.hProcess);
