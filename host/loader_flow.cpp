@@ -747,10 +747,11 @@ namespace host
 				return false;
 			}
 			uint8_t core[32] = {}, full[32] = {};
-			if (!ytxw::hwid::ComputeDigests(salt, profile, core, full))
+			std::string digest_why;
+			if (!ytxw::hwid::ComputeDigests(salt, profile, core, full, &digest_why))
 			{
 				report_diag(client, product, kDiagDigests, "digests", 0,
-					"compute", "");
+					digest_why.empty() ? "compute" : digest_why.c_str(), "");
 				wipe_profile(&profile);
 				fail(error, "digests");
 				return false;
