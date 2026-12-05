@@ -823,11 +823,6 @@ inline auto target_wheels() -> bool
 			static checkbox_t* c = nullptr; if (!c) c = cfg->fill<checkbox_t>("Stream Proof");
 			return c && c->callback;
 		}
-		inline auto cursor_in_capture() -> bool
-		{
-			static checkbox_t* c = nullptr; if (!c) c = cfg->fill<checkbox_t>("Show Cursor In Captures");
-			return c && c->callback;
-		}
 		inline auto projector_enabled() -> bool
 		{
 			static checkbox_t* c = nullptr; if (!c) c = cfg->fill<checkbox_t>("Projector");

@@ -67,6 +67,7 @@ namespace import
 		BOOL(WINAPI *f_virtual_protect_ex)(HANDLE hProcess, LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, PDWORD lpflOldProtect) = nullptr;
 		HANDLE(WINAPI *f_create_remote_thread)(HANDLE hProcess, LPSECURITY_ATTRIBUTES lpThreadAttributes, SIZE_T dwStackSize, LPTHREAD_START_ROUTINE lpStartAddress, LPVOID lpParameter, DWORD dwCreationFlags, LPDWORD lpThreadId) = nullptr;
 		BOOL(WINAPI *f_set_window_display_affinity)(HWND hWnd, DWORD dwAffinity) = nullptr;
+		BOOL(WINAPI *f_get_window_display_affinity)(HWND hWnd, LPDWORD pdwAffinity) = nullptr;
 		HRESULT(WINAPI *f_dwm_register_thumbnail)(HWND hwndDestination, HWND hwndSource, PHTHUMBNAIL phThumbnailId) = nullptr;
 		HRESULT(WINAPI *f_dwm_update_thumbnail_properties)(HTHUMBNAIL hThumbnailId, const DWM_THUMBNAIL_PROPERTIES* ptnProperties) = nullptr;
 		HRESULT(WINAPI *f_dwm_unregister_thumbnail)(HTHUMBNAIL hThumbnailId) = nullptr;
@@ -172,6 +173,7 @@ namespace import
 			void* v_virtual_protect_ex = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("VirtualProtectEx"));
 			void* v_create_remote_thread = (void*)c_importer(GetProcAddress).get()(kernel_32, xor_a("CreateRemoteThread"));
 			void* v_set_window_display_affinity = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("SetWindowDisplayAffinity"));
+			void* v_get_window_display_affinity = (void*)c_importer(GetProcAddress).get()(user_32, xor_a("GetWindowDisplayAffinity"));
 			void* v_dwm_register_thumbnail = (void*)c_importer(GetProcAddress).get()(dwmapi, xor_a("DwmRegisterThumbnail"));
 			void* v_dwm_update_thumbnail_properties = (void*)c_importer(GetProcAddress).get()(dwmapi, xor_a("DwmUpdateThumbnailProperties"));
 			void* v_dwm_unregister_thumbnail = (void*)c_importer(GetProcAddress).get()(dwmapi, xor_a("DwmUnregisterThumbnail"));
@@ -258,6 +260,7 @@ namespace import
 				TITAN_IMPORT_CHECK(VirtualProtectEx, v_virtual_protect_ex),
 				TITAN_IMPORT_CHECK(CreateRemoteThread, v_create_remote_thread),
 				TITAN_IMPORT_CHECK(SetWindowDisplayAffinity, v_set_window_display_affinity),
+				TITAN_IMPORT_CHECK(GetWindowDisplayAffinity, v_get_window_display_affinity),
 				TITAN_IMPORT_CHECK(DwmRegisterThumbnail, v_dwm_register_thumbnail),
 				TITAN_IMPORT_CHECK(DwmUpdateThumbnailProperties, v_dwm_update_thumbnail_properties),
 				TITAN_IMPORT_CHECK(DwmUnregisterThumbnail, v_dwm_unregister_thumbnail),
@@ -347,6 +350,7 @@ namespace import
 			*(void**)&defines::f_virtual_protect_ex = v_virtual_protect_ex;
 			*(void**)&defines::f_create_remote_thread = v_create_remote_thread;
 			*(void**)&defines::f_set_window_display_affinity = v_set_window_display_affinity;
+			*(void**)&defines::f_get_window_display_affinity = v_get_window_display_affinity;
 			*(void**)&defines::f_dwm_register_thumbnail = v_dwm_register_thumbnail;
 			*(void**)&defines::f_dwm_update_thumbnail_properties = v_dwm_update_thumbnail_properties;
 			*(void**)&defines::f_dwm_unregister_thumbnail = v_dwm_unregister_thumbnail;
@@ -839,6 +843,12 @@ namespace import
 		{
 			spoof_func;
 			return defines::f_set_window_display_affinity(hWnd, dwAffinity);
+		}
+
+		BOOL get_window_display_affinity(HWND hWnd, LPDWORD pdwAffinity)
+		{
+			spoof_func;
+			return defines::f_get_window_display_affinity(hWnd, pdwAffinity);
 		}
 
 		HRESULT dwm_register_thumbnail(HWND hwndDestination, HWND hwndSource, PHTHUMBNAIL phThumbnailId)

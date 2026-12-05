@@ -52,6 +52,10 @@ namespace game::cleanup
 
 	inline auto hide_overlay_windows() -> void
 	{
+		// Clear the capture affinity before hiding. A scanner that runs
+		// between the hide and restore_all must not catch a live WDA flag.
+		TITAN_SEH_TRY { stream_proof::force_off(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+
 		if (HWND h = globals::def::overlay_window)
 		{
 			TITAN_SEH_TRY
@@ -75,6 +79,7 @@ namespace game::cleanup
 					game::cleanup::hide_overlay_windows();
 					game::cleanup::restore_all();
 					game::cleanup::kill_all_chrome();
+					runtime::request_stop();
 				};
 			}
 		};

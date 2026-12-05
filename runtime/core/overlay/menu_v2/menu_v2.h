@@ -769,8 +769,6 @@ namespace menu_v2
 				{
 					widgets->checkbox("Stream Proof");
 					if (settings::misc::stream_proof())
-						widgets->checkbox("Show Cursor In Captures");
-					if (settings::misc::stream_proof())
 						widgets->checkbox("Keybind List");
 					{
 						auto mons = ::overlay::monitors::list();

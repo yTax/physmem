@@ -794,6 +794,8 @@ namespace overlay
 
 	auto initialize() -> bool
 	{
+		stream_proof::reset();
+
 		if (!overlay::window::create())
 		{
 			overlay::shutdown();
@@ -1073,9 +1075,12 @@ namespace overlay
 					if (auto fn = features::exploits::actions::config_tick)
 						fn(menu_closed_now);
 
+					// The software cursor is drawn into the overlay and the
+					// overlay is the surface WDA excludes. Keeping it on while
+					// the menu is open only affects the local view; it does not
+					// leak into captures. Never hide it from the customer.
 					overlay::utils::io->MouseDrawCursor =
-						overlay::utils::menu_opened && game_active
-						&& !(settings::misc::stream_proof() && settings::misc::cursor_in_capture());
+						overlay::utils::menu_opened && game_active;
 				}
 
 				HWND fg = import::call::get_foreground_window();
