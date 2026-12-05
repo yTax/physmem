@@ -55,6 +55,48 @@ namespace host
 			return elevated;
 		}
 
+		// Stable step codes for the loader_diag stage. The server stores them in
+		// loader_install_events.step_code; do not renumber a shipped code.
+		enum DiagStepCode : int32_t
+		{
+			kDiagReleaseHttp = 1,
+			kDiagReleaseManifest = 2,
+			kDiagDeviceKey = 3,
+			kDiagHwidSalt = 4,
+			kDiagHardware = 5,
+			kDiagDigests = 6,
+			kDiagDeviceChallenge = 7,
+			kDiagDeviceProof = 8,
+			kDiagDeviceRegister = 9,
+			kDiagSessionChallenge = 10,
+			kDiagSessionProof = 11,
+			kDiagCreateSession = 12,
+			kDiagConfigToken = 13,
+		};
+
+		const char* diag_arch()
+		{
+#if defined(_M_IX86)
+			return "x86";
+#else
+			return "x64";
+#endif
+		}
+
+		// Best-effort failure telemetry. Never blocks or changes the launch
+		// outcome, and never carries tokens, HWID, challenge values, or keys.
+		void report_diag(ytxw::net::LoaderClient* client, const std::string& product,
+			int32_t step_code, const char* step, int32_t http_status,
+			const char* reason, const std::string& runtime_version)
+		{
+			if (!client) return;
+			ytxw::diag::DiagContext diag{};
+			ytxw::diag::CollectDiag(&diag);
+			client->DiagEvent(product, step_code, step ? step : "",
+				http_status, reason ? reason : "", runtime_version,
+				is_elevated(), diag.os_build, diag_arch());
+		}
+
 		bool safe_https_url(const std::string& url)
 		{
 			if (url.size() <= 8 || url.size() > 512) return false;
@@ -670,6 +712,8 @@ namespace host
 			// launch present a new identity, so Release fails closed.
 			if (!key.OpenPersisted() || !key.IsHardwareBacked())
 			{
+				report_diag(client, product, kDiagDeviceKey, "device_key", 0,
+					"open_persisted", "");
 				fail(error, "hardware device key unavailable");
 				return false;
 			}
@@ -683,9 +727,13 @@ namespace host
 
 			uint8_t salt[32] = {};
 			size_t salt_len = 0;
-			if (tokens.hwid_salt.empty() ||
-				!b64d(tokens.hwid_salt, salt, sizeof(salt), &salt_len) || salt_len != 32)
+			const bool salt_decoded = !tokens.hwid_salt.empty() &&
+				b64d(tokens.hwid_salt, salt, sizeof(salt), &salt_len);
+			if (tokens.hwid_salt.empty() || !salt_decoded || salt_len != 32)
 			{
+				const char* why = tokens.hwid_salt.empty() ? "missing" :
+					(!salt_decoded ? "decode" : "length");
+				report_diag(client, product, kDiagHwidSalt, "hwid_salt", 0, why, "");
 				fail(error, "hwid salt");
 				return false;
 			}
@@ -693,12 +741,16 @@ namespace host
 			ytxw::hwid::HardwareProfile profile;
 			if (!ytxw::hwid::CollectHardware(&profile))
 			{
+				report_diag(client, product, kDiagHardware, "hardware", 0,
+					"collect", "");
 				fail(error, "hardware");
 				return false;
 			}
 			uint8_t core[32] = {}, full[32] = {};
 			if (!ytxw::hwid::ComputeDigests(salt, profile, core, full))
 			{
+				report_diag(client, product, kDiagDigests, "digests", 0,
+					"compute", "");
 				wipe_profile(&profile);
 				fail(error, "digests");
 				return false;
@@ -707,6 +759,10 @@ namespace host
 			ytxw::net::DeviceChallenge challenge;
 			if (!client->DeviceChallengeIssue(product, spki, &challenge))
 			{
+				const uint32_t status = client->last_status();
+				report_diag(client, product, kDiagDeviceChallenge,
+					"device_challenge", (int32_t)status,
+					status == 0 ? "transport" : "http", "");
 				wipe_profile(&profile);
 				fail(error, "device challenge");
 				return false;
@@ -717,6 +773,8 @@ namespace host
 			if (!ytxw::net::BuildDeviceProofSignature(&key, challenge.challenge, 1,
 				core_b64, full_b64, &sig_b64))
 			{
+				report_diag(client, product, kDiagDeviceProof, "device_proof",
+					0, "sign", "");
 				wipe_profile(&profile);
 				fail(error, "device proof");
 				return false;
@@ -734,6 +792,10 @@ namespace host
 			if (!client->DeviceRegister(product, challenge.challenge, spki, wire,
 				&device_id, &rotated))
 			{
+				const uint32_t status = client->last_status();
+				report_diag(client, product, kDiagDeviceRegister,
+					"device_register", (int32_t)status,
+					status == 0 ? "transport" : "http", "");
 				wipe_profile(&profile);
 				fail(error, "device register");
 				return false;
@@ -745,6 +807,10 @@ namespace host
 			ytxw::net::DeviceChallenge session_challenge;
 			if (!client->DeviceChallengeIssue(product, spki, &session_challenge))
 			{
+				const uint32_t status = client->last_status();
+				report_diag(client, product, kDiagSessionChallenge,
+					"session_challenge", (int32_t)status,
+					status == 0 ? "transport" : "http", "");
 				wipe_profile(&profile);
 				fail(error, "session challenge");
 				return false;
@@ -753,6 +819,8 @@ namespace host
 			if (!ytxw::net::BuildDeviceProofSignature(&key,
 				session_challenge.challenge, 1, core_b64, full_b64, &session_sig))
 			{
+				report_diag(client, product, kDiagSessionProof, "session_proof",
+					0, "sign", "");
 				wipe_profile(&profile);
 				fail(error, "session proof");
 				return false;
@@ -961,10 +1029,32 @@ namespace host
 			use_fallback();
 			release_ok = client.ReleasesCurrent(product, &release);
 		}
-		if (!release_ok ||
-			!ytxw::net::VerifyReleaseManifest(release, product_cfg.manifest_ed25519_pubkey,
-				&release.regions, &release.issued_at))
+		if (!release_ok)
 		{
+			const uint32_t status = client.last_status();
+			if (status == 200)
+			{
+				std::string why = client.last_manifest_error();
+				if (why.empty()) why = "response";
+				report_diag(&client, product, kDiagReleaseManifest,
+					"release_manifest", 200, why.c_str(), release.version);
+			}
+			else
+			{
+				report_diag(&client, product, kDiagReleaseHttp, "release_http",
+					(int32_t)status, status == 0 ? "transport" : "http",
+					release.version);
+			}
+			fail(error, "release rejected");
+			return false;
+		}
+		std::string release_why;
+		if (!ytxw::net::VerifyReleaseManifest(release,
+			product_cfg.manifest_ed25519_pubkey, &release.regions,
+			&release.issued_at, &release_why))
+		{
+			report_diag(&client, product, kDiagReleaseManifest,
+				"release_manifest", 200, release_why.c_str(), release.version);
 			fail(error, "release rejected");
 			return false;
 		}
@@ -983,12 +1073,18 @@ namespace host
 		// hash through hand->child_sha256.
 		if (!client.CreateSession(product, release.release_id, release.loader_sha256, proof, &session))
 		{
+			const uint32_t status = client.last_status();
+			report_diag(&client, product, kDiagCreateSession, "create_session",
+				(int32_t)status, status == 0 ? "transport" : "http",
+				release.version);
 			wipe_profile(&profile);
 			fail(error, "session rejected");
 			return false;
 		}
 		if (session.config_token.empty())
 		{
+			report_diag(&client, product, kDiagConfigToken, "config_token",
+				201, "missing", release.version);
 			wipe_profile(&profile);
 			fail(error, "missing config token");
 			return false;
