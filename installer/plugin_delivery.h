@@ -10,8 +10,8 @@
 
 namespace installer
 {
-	constexpr uint64_t kInstallerVersionCode = 10508;
-	constexpr const char* kInstallerVersion = "1.5.8";
+	constexpr uint64_t kInstallerVersionCode = 10509;
+	constexpr const char* kInstallerVersion = "1.5.9";
 
 	enum class PluginStepCode : int32_t
 	{
