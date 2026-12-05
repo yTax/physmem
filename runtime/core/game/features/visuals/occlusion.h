@@ -93,10 +93,11 @@ namespace features::visuals::occlusion
 		const bool stale = head[0] == 0xFF && head[1] == 0x25 && head[2] == 0 && head[3] == 0 && head[4] == 0 && head[5] == 0;
 		if (!stale) return false;
 
+		memory::patch_guard g;
 		DWORD old_protect = 0, restored = 0;
-		if (!inject::shellcode::protect_remote(fn, length, PAGE_READWRITE, old_protect)) return false;
+		if (!inject::shellcode::protect_remote(fn, length, PAGE_EXECUTE_READWRITE, old_protect)) return false;
 		const bool ok = inject::shellcode::write_bytes(fn, clean, length);
-		inject::shellcode::protect_remote(fn, length, old_protect, restored);
+		inject::shellcode::protect_remote(fn, length, memory::executable_protection(old_protect), restored);
 		return ok;
 	}
 

@@ -604,7 +604,7 @@ namespace game
 				return -1;
 
 			uint64_t occ_base = game::offsets::occluded_queries_array;
-			if (!occ_base || (occ_base & 0xFFFF) == 0)
+			if (!occ_base || occ_base == memory::def::module_base)
 				return -1;
 
 			return memory::read<int>(occ_base + ((query_id - 1) * 0x80) + 0x78);

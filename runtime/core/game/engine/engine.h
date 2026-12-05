@@ -118,6 +118,83 @@ namespace engine
 				game::offsets::is_vis::query_branch = occ_check + 11;
 			}
 
+			auto resolve_occluded_from_call = [](uint64_t call_site) -> uint64_t
+			{
+				if (!call_site) return 0;
+				uint8_t op = 0;
+				if (!ytxw::wow64::read(memory::def::process_handle, call_site, &op, 1, nullptr) || op != 0xE8)
+					return 0;
+
+				const uint64_t mod_lo = memory::def::module_base;
+				const uint64_t mod_hi = mod_lo + memory::def::module_size;
+				uint64_t fn = memory::resolve_rip(call_site, 5, 1);
+
+				for (int hop = 0; hop < 3 && fn >= mod_lo && fn + 16 < mod_hi; ++hop)
+				{
+					uint8_t code[128] = {};
+					if (!ytxw::wow64::read(memory::def::process_handle, fn, code, sizeof(code), nullptr))
+						break;
+
+					// Follow leading tail-jump thunk.
+					if (code[0] == 0xE9)
+					{
+						fn = memory::resolve_rip(fn, 5, 1);
+						continue;
+					}
+
+					uint64_t first_candidate = 0;
+					for (size_t i = 0; i + 7 <= sizeof(code); ++i)
+					{
+						// Stop at function boundary padding after a return/jump.
+						if (i > 4 && code[i] == 0xCC && code[i + 1] == 0xCC)
+							break;
+
+						const bool is_lea = (code[i] == 0x48 || code[i] == 0x4C)
+							&& code[i + 1] == 0x8D
+							&& (code[i + 2] & 0xC7) == 0x05;
+						if (!is_lea) continue;
+
+						const uint64_t cand = memory::resolve_rip(fn + i, 7, 3);
+						if (cand <= mod_lo || cand >= mod_hi) continue;
+						if (!first_candidate) first_candidate = cand;
+
+						// Prefer a RIP-relative LEA adjacent to `shl r64, 7` (* 0x80 stride).
+						const size_t win_lo = (i > 24) ? (i - 24) : 0;
+						const size_t win_hi = (i + 32 < sizeof(code)) ? (i + 32) : sizeof(code);
+						for (size_t j = win_lo; j + 4 <= win_hi; ++j)
+						{
+							if ((code[j] == 0x48 || code[j] == 0x49)
+								&& code[j + 1] == 0xC1
+								&& (code[j + 2] & 0xF8) == 0xE0
+								&& code[j + 3] == 0x07)
+							{
+								return cand;
+							}
+						}
+					}
+					if (first_candidate) return first_candidate;
+
+					// Follow one internal call/tail-jump if the helper delegates.
+					uint64_t next_fn = 0;
+					for (size_t i = 0; i + 5 <= sizeof(code); ++i)
+					{
+						if (code[i] == 0xC3) break;
+						if (code[i] == 0xE8 || code[i] == 0xE9)
+						{
+							const uint64_t tgt = memory::resolve_rip(fn + i, 5, 1);
+							if (tgt > mod_lo && tgt + 16 < mod_hi)
+							{
+								next_fn = tgt;
+								break;
+							}
+						}
+					}
+					if (!next_fn) break;
+					fn = next_fn;
+				}
+				return 0;
+			};
+
 			if (uint64_t a = memory::impl::pattern_scan(xor_a("33 FF 48 8B D9 48 85 D2 74 0D 0F B6 4A 2B 85 C9 74 05 E8 ? ? ? ? 8A 8B ? ? 00 00 48 8B 5C 24 30 38 0D ? ? ? ? 0F 45 C7"), 0))
 			{
 				constexpr uint64_t BODY = 0x11;
@@ -129,12 +206,18 @@ namespace engine
 					game::offsets::is_vis::frame_visible_off = off;
 					game::offsets::is_vis::frame_count_addr  = memory::resolve_rip(a + 34, 6, 2);
 				}
+
+				if (!game::offsets::occluded_queries_array)
+					game::offsets::occluded_queries_array = resolve_occluded_from_call(a + 18);
 			}
 
 			if (uint64_t a = memory::impl::pattern_scan(xor_a("74 27 0F B6 48 2B 85 C9 74 1F E8 ? ? ? ? 83 F8 FF 74 15 80 A3 ? ? 00 00 FE 83 F8 64"), 0))
 			{
 				constexpr uint64_t BODY = 0x10;
 				game::offsets::is_vis::is_visible_fn = a - BODY;
+
+				if (!game::offsets::occluded_queries_array)
+					game::offsets::occluded_queries_array = resolve_occluded_from_call(a + 10);
 			}
 
 			{
