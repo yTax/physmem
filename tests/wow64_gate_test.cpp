@@ -357,12 +357,17 @@ int main() {
         ReleaseArgs stub_release{process, stub, 0x1000, false};
         run_probe(shifted, probe_release, &stub_release);
 
-        alignas(16) ytxw::wow64::ProcessBasicInformation64 pbi{};
-        InfoArgs info_args{process, 0, &pbi, sizeof(pbi), false};
+        // Deliberately 4 mod 8: the wrapper must bounce an unaligned caller
+        // buffer instead of handing it straight to the WOW64 query.
+        alignas(16) uint8_t pbi_storage
+            [sizeof(ytxw::wow64::ProcessBasicInformation64) + 8] = {};
+        ytxw::wow64::ProcessBasicInformation64 *pbi =
+            (ytxw::wow64::ProcessBasicInformation64 *)(pbi_storage + 4);
+        InfoArgs info_args{process, 0, pbi, sizeof(*pbi), false};
         run_probe(shifted, probe_query_information, &info_args);
-        ok &= check(info_args.ok && pbi.PebBaseAddress != 0,
-                    shifted ? "query PBI, shifted ESP"
-                            : "query PBI, aligned ESP");
+        ok &= check(info_args.ok && pbi->PebBaseAddress != 0,
+                    shifted ? "query unaligned PBI, shifted ESP"
+                            : "query unaligned PBI, aligned ESP");
 
         // The PEB64 walk also stores 64-bit locals; run it after a known
         // parity shift to cover module_base/module_size end to end.
