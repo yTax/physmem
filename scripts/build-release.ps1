@@ -97,6 +97,21 @@ public static class TitanPeCheck {
     public static extern IntPtr FindResourceW(IntPtr module, IntPtr name, IntPtr type);
     [DllImport("kernel32", SetLastError = true)]
     public static extern bool FreeLibrary(IntPtr module);
+
+    // Whole-image containment. The DOS headers of two MSVC PE files share the
+    // same first 96 bytes, so a header slice is not a usable signature.
+    public static bool Contains(byte[] hay, byte[] needle) {
+        if (needle == null || needle.Length == 0 || hay == null ||
+            hay.Length < needle.Length) return false;
+        int last = hay.Length - needle.Length;
+        for (int i = 0; i <= last; i++) {
+            if (hay[i] != needle[0]) continue;
+            int j = 1;
+            while (j < needle.Length && hay[i + j] == needle[j]) j++;
+            if (j == needle.Length) return true;
+        }
+        return false;
+    }
 }
 '@
 $module = [TitanPeCheck]::LoadLibraryExW($setup, [IntPtr]::Zero, 0x2)
@@ -124,24 +139,11 @@ if ($embedded -ne 0) {
     throw "LoaderSetup.exe contains $embedded embedded PE image(s)"
 }
 
-# The exact stub build must not appear anywhere in the installer. A 96-byte
-# slice from the stub header and the export-name table is enough to catch a
-# plain RCDATA embed without false positives from compiler immediates.
+# The exact stub build must not appear anywhere in the installer. Check the
+# full image: the DOS header alone is shared by every MSVC PE file.
 $stubBytes = [IO.File]::ReadAllBytes($stub)
-function Find-Bytes([byte[]]$hay, [byte[]]$needle) {
-    if ($needle.Length -eq 0 -or $hay.Length -lt $needle.Length) { return $false }
-    for ($i = 0; $i -le $hay.Length - $needle.Length; $i++) {
-        $match = $true
-        for ($j = 0; $j -lt $needle.Length; $j++) {
-            if ($hay[$i + $j] -ne $needle[$j]) { $match = $false; break }
-        }
-        if ($match) { return $true }
-    }
-    return $false
-}
-$stubHead = $stubBytes[0..([Math]::Min(95, $stubBytes.Length - 1))]
-if (Find-Bytes $setupBytes $stubHead) {
-    throw "LoaderSetup.exe contains the rtss-stub PE header"
+if ([TitanPeCheck]::Contains($setupBytes, $stubBytes)) {
+    throw "LoaderSetup.exe contains the rtss-stub image"
 }
 Write-Host "INSTALLER GATE PASS size=$setupSize bytes, no RCDATA 101, no embedded PE"
 
