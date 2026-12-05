@@ -112,11 +112,12 @@ namespace installer
 		emit("plugin_manifest", true, PluginStepCode::kOk);
 
 		std::vector<uint8_t> envelope;
-		bool download_ok = client->PluginDownload(bootstrap_token, product, kInstallerVersionCode, &envelope);
+		std::string salt_b64;
+		bool download_ok = client->PluginDownload(bootstrap_token, product, kInstallerVersionCode, &envelope, &salt_b64);
 		if (!download_ok && client->last_status() == 0)
 		{
 			client->SetEndpoint(fallback, false);
-			download_ok = client->PluginDownload(bootstrap_token, product, kInstallerVersionCode, &envelope);
+			download_ok = client->PluginDownload(bootstrap_token, product, kInstallerVersionCode, &envelope, &salt_b64);
 		}
 		if (!download_ok)
 		{
@@ -149,12 +150,23 @@ namespace installer
 			return finish(PluginStepCode::kEnvelopeOpen, L"That setup code is not valid. Copy a fresh code from the portal.");
 		}
 
-		uint8_t key[32] = {};
-		char stream_id[65] = {};
-		if (!ytxw::net::PluginContentKey(raw, product.c_str(), key) ||
-			!ytxw::net::PluginStreamId(raw, stream_id))
+		uint8_t salt[32] = {};
+		size_t salt_len = 0;
+		if (!ytxw::crypto::Base64UrlDecodeStrict(salt_b64.data(), salt_b64.size(),
+			salt, sizeof(salt), &salt_len) || salt_len != 32)
 		{
 			ytxw::crypto::SecureWipe(raw, sizeof(raw));
+			ytxw::crypto::SecureWipe(envelope.data(), envelope.size());
+			emit("plugin_verify", false, PluginStepCode::kEnvelopeOpen);
+			return finish(PluginStepCode::kEnvelopeOpen, L"The plugin download was missing its salt.");
+		}
+		uint8_t key[32] = {};
+		char stream_id[65] = {};
+		if (!ytxw::net::PluginContentKeyV2(raw, product.c_str(), salt, key) ||
+			!ytxw::net::PluginStreamIdV2(raw, salt, stream_id))
+		{
+			ytxw::crypto::SecureWipe(raw, sizeof(raw));
+			ytxw::crypto::SecureWipe(salt, sizeof(salt));
 			ytxw::crypto::SecureWipe(key, sizeof(key));
 			ytxw::crypto::SecureWipe((uint8_t*)stream_id, sizeof(stream_id));
 			ytxw::crypto::SecureWipe(envelope.data(), envelope.size());
@@ -162,6 +174,7 @@ namespace installer
 			return finish(PluginStepCode::kEnvelopeOpen, L"The plugin key could not be derived.");
 		}
 		ytxw::crypto::SecureWipe(raw, sizeof(raw));
+		ytxw::crypto::SecureWipe(salt, sizeof(salt));
 
 		ytxw::net::EnvelopeOpenResult opened;
 		const bool opened_ok = ytxw::net::OpenEnvelope(envelope.data(), envelope.size(),

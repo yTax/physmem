@@ -962,7 +962,8 @@ namespace host
 			release_ok = client.ReleasesCurrent(product, &release);
 		}
 		if (!release_ok ||
-			!ytxw::net::VerifyReleaseManifest(release, product_cfg.manifest_ed25519_pubkey))
+			!ytxw::net::VerifyReleaseManifest(release, product_cfg.manifest_ed25519_pubkey,
+				&release.regions, &release.issued_at))
 		{
 			fail(error, "release rejected");
 			return false;

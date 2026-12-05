@@ -406,6 +406,7 @@ int main(int argc, char** argv)
 		release.product = "probe";
 		release.version_code = 7;
 		release.runtime_sha256 = hex32(digest);
+		release.regions = regions;
 
 		ytxw::net::EnvelopeOpenResult opened;
 		opened.plaintext = image;

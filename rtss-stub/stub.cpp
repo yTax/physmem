@@ -84,7 +84,9 @@ namespace
 	// Fetches the Stage-1 envelope. A DoH answer that cannot complete the pinned
 	// handshake falls back to the compiled address once, so a poisoned or stale
 	// resolver answer cannot strand the hotkey.
-	bool fetch_envelope(const std::string& token, std::vector<uint8_t>* envelope)
+	bool fetch_envelope(const std::string& token, std::vector<uint8_t>* envelope,
+		std::string* salt_b64, std::string* manifest_b64,
+		std::string* signature_b64)
 	{
 		char auth_name[24] = {};
 		char bearer_prefix[12] = {};
@@ -95,6 +97,7 @@ namespace
 
 		std::vector<std::pair<std::string, std::string>> headers;
 		headers.emplace_back(auth_name, std::string(bearer_prefix) + token);
+		headers.emplace_back(YTXW_XOR_STRING("X-Stage1-Envelope"), "v2");
 
 		auto attempt = [&](const ytxw::net::PinnedEndpoint& ep)
 		{
@@ -103,7 +106,13 @@ namespace
 				headers, false, &resp) || resp.status != 200)
 				return false;
 			*envelope = std::move(resp.body);
-			return true;
+			if (salt_b64)
+				*salt_b64 = resp.header(YTXW_XOR_STRING("X-Stage1-Salt").c_str());
+			if (manifest_b64)
+				*manifest_b64 = resp.header(YTXW_XOR_STRING("X-Stage1-Manifest").c_str());
+			if (signature_b64)
+				*signature_b64 = resp.header(YTXW_XOR_STRING("X-Stage1-Signature").c_str());
+			return !envelope->empty() && (salt_b64 ? !salt_b64->empty() : true);
 		};
 
 		bool ok = attempt(endpoint());
@@ -133,7 +142,10 @@ namespace
 		const char* product = cfg.product_id;
 
 		std::vector<uint8_t> envelope;
-		if (!fetch_envelope(token, &envelope))
+		std::string salt_b64;
+		std::string manifest_b64;
+		std::string signature_b64;
+		if (!fetch_envelope(token, &envelope, &salt_b64, &manifest_b64, &signature_b64))
 		{
 			ytxw::crypto::SecureWipe(token.data(), token.size());
 			return false;
@@ -153,15 +165,26 @@ namespace
 		}
 		ytxw::crypto::SecureWipe(token.data(), token.size());
 
-		uint8_t key[32] = {};
-		char stream_id[65] = {};
-		if (!ytxw::net::Stage1ContentKey(raw, product, key) ||
-			!ytxw::net::Stage1StreamId(raw, stream_id))
+		uint8_t salt[32] = {};
+		size_t salt_len = 0;
+		if (!ytxw::crypto::Base64UrlDecodeStrict(salt_b64.data(), salt_b64.size(),
+			salt, sizeof(salt), &salt_len) || salt_len != 32)
 		{
 			ytxw::crypto::SecureWipe(raw, sizeof(raw));
 			return false;
 		}
+
+		uint8_t key[32] = {};
+		char stream_id[65] = {};
+		if (!ytxw::net::Stage1ContentKeyV2(raw, product, salt, key) ||
+			!ytxw::net::Stage1StreamIdV2(raw, salt, stream_id))
+		{
+			ytxw::crypto::SecureWipe(raw, sizeof(raw));
+			ytxw::crypto::SecureWipe(salt, sizeof(salt));
+			return false;
+		}
 		ytxw::crypto::SecureWipe(raw, sizeof(raw));
+		ytxw::crypto::SecureWipe(salt, sizeof(salt));
 
 		ytxw::net::EnvelopeOpenResult opened;
 		bool ok = ytxw::net::OpenEnvelope(envelope.data(), envelope.size(),
@@ -182,6 +205,20 @@ namespace
 				ytxw::crypto::SecureWipe(opened.plaintext.data(), opened.plaintext.size());
 			return false;
 		}
+		// The bootstrap-token envelope authenticates the transport, but the
+		// server controls the bytes. Verify the offline-signed release manifest
+		// before mapping so a compromised API host cannot inject Stage-1 code.
+		if (!ytxw::net::VerifyStage1Manifest(
+			opened.plaintext.data(), opened.plaintext.size(), product,
+			manifest_b64, signature_b64, cfg.manifest_ed25519_pubkey))
+		{
+			ytxw::crypto::SecureWipe(opened.plaintext.data(), opened.plaintext.size());
+			return false;
+		}
+		ytxw::crypto::SecureWipe((uint8_t*)manifest_b64.data(), manifest_b64.size());
+		ytxw::crypto::SecureWipe((uint8_t*)signature_b64.data(), signature_b64.size());
+		manifest_b64.clear();
+		signature_b64.clear();
 
 		// Teardown may have started while the network request was in flight.
 		if (g_shutdown.load(std::memory_order_acquire))
