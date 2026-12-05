@@ -228,6 +228,14 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tools")
 endif()
 
+# Manual diagnostic: verifies the approval page reaches the default browser
+# in private mode. It is never linked into a shipped target.
+add_executable(open_approval_smoke tests/open_approval_smoke.cpp)
+target_link_libraries(open_approval_smoke PRIVATE host_flow ytxw_core)
+set_target_properties(open_approval_smoke PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools"
+  RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tools")
+
 # ---------------------------------------------------------------------------
 # Target 4: hardened runtime Stage-2 DLL.
 # ---------------------------------------------------------------------------

@@ -1127,7 +1127,7 @@ namespace installer
 
 			// Footer.
 			const std::wstring meta = std::wstring(model_.elevated ? L"Elevated" : L"Standard") +
-				L" \u00B7 v" + (model_.version.empty() ? L"1.5.7" : model_.version);
+				L" \u00B7 v" + (model_.version.empty() ? L"1.5.8" : model_.version);
 			draw_text(meta, fmt_small_, kPadX, kCtaY, kPadX + 220.0f, kCtaY + kCtaH, Rgba(148, 156, 169));
 			draw_primary_cta(ControlId::kPrimaryCta, L"Complete Setup",
 				kPadX + kBodyW - 146.0f, kCtaY, kPadX + kBodyW, kCtaY + kCtaH, true);
@@ -1287,7 +1287,7 @@ namespace installer
 		case UiView::kApprove:
 		{
 			draw_text(L"Confirm in your browser", fmt_title_, kPadX, kTitleY, kPadX + kBodyW, kTitleY + 26.0f, Rgba(243, 244, 246));
-			draw_text(L"We opened the approval page and copied this code to your clipboard. Confirm it matches:",
+			draw_text(L"We opened the approval page in a private window and copied this code to your clipboard. Confirm it matches:",
 				fmt_body_, kPadX, kDescY, kPadX + kBodyW, kDescY + 42.0f, Rgba(176, 183, 195));
 
 			// Hero code card.

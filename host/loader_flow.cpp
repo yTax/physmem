@@ -6,10 +6,12 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <ytxw/crypto.h>
@@ -66,7 +68,115 @@ namespace host
 			return true;
 		}
 
-		bool open_medium_il(const std::wstring& wide_url)
+		std::wstring registry_string(HKEY root, const wchar_t* subkey,
+			const wchar_t* value)
+		{
+			HKEY key = nullptr;
+			if (RegOpenKeyExW(root, subkey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
+				return {};
+			DWORD type = 0;
+			DWORD bytes = 0;
+			LSTATUS status = RegQueryValueExW(key, value, nullptr, &type,
+				nullptr, &bytes);
+			if (status != ERROR_SUCCESS || bytes < sizeof(wchar_t) ||
+				(type != REG_SZ && type != REG_EXPAND_SZ))
+			{
+				RegCloseKey(key);
+				return {};
+			}
+			std::wstring out(bytes / sizeof(wchar_t), L'\0');
+			status = RegQueryValueExW(key, value, nullptr, &type,
+				reinterpret_cast<LPBYTE>(out.data()), &bytes);
+			RegCloseKey(key);
+			if (status != ERROR_SUCCESS) return {};
+			out.resize(wcslen(out.c_str()));
+			if (type == REG_EXPAND_SZ)
+			{
+				const DWORD needed = ExpandEnvironmentStringsW(out.c_str(), nullptr, 0);
+				if (needed > 0)
+				{
+					std::wstring expanded(needed, L'\0');
+					const DWORD written = ExpandEnvironmentStringsW(out.c_str(),
+						expanded.data(), needed);
+					if (written > 0 && written <= needed)
+					{
+						expanded.resize(written - 1);
+						out.swap(expanded);
+					}
+				}
+			}
+			return out;
+		}
+
+		std::wstring command_exe(const std::wstring& command)
+		{
+			size_t i = 0;
+			while (i < command.size() && (command[i] == L' ' || command[i] == L'\t'))
+				++i;
+			std::wstring exe;
+			if (i < command.size() && command[i] == L'"')
+			{
+				++i;
+				while (i < command.size() && command[i] != L'"')
+					exe.push_back(command[i++]);
+			}
+			else
+			{
+				while (i < command.size() && command[i] != L' ' && command[i] != L'\t')
+					exe.push_back(command[i++]);
+			}
+			return exe;
+		}
+
+		std::wstring default_browser_exe()
+		{
+			const std::wstring prog_id = registry_string(HKEY_CURRENT_USER,
+				L"Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice",
+				L"ProgId");
+			if (prog_id.empty()) return {};
+			const std::wstring command = registry_string(HKEY_CLASSES_ROOT,
+				(prog_id + L"\\shell\\open\\command").c_str(), nullptr);
+			return command_exe(command);
+		}
+
+		std::wstring edge_exe()
+		{
+			const wchar_t* variables[] = { L"ProgramFiles(x86)", L"ProgramFiles" };
+			for (const wchar_t* variable : variables)
+			{
+				wchar_t program_files[MAX_PATH] = {};
+				const DWORD length = GetEnvironmentVariableW(variable, program_files,
+					MAX_PATH);
+				if (length == 0 || length >= MAX_PATH) continue;
+				const std::wstring path = std::wstring(program_files) +
+					L"\\Microsoft\\Edge\\Application\\msedge.exe";
+				if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+					return path;
+			}
+			return {};
+		}
+
+		std::wstring private_flag(const std::wstring& exe)
+		{
+			const size_t slash = exe.find_last_of(L"\\/");
+			std::wstring name = slash == std::wstring::npos ? exe : exe.substr(slash + 1);
+			for (wchar_t& c : name)
+				if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+			if (name == L"msedge.exe") return L"--inprivate";
+			if (name == L"chrome.exe" || name == L"chromium.exe" ||
+				name == L"brave.exe" || name == L"vivaldi.exe" ||
+				name == L"opera.exe" || name == L"thorium.exe" ||
+				name == L"slimjet.exe")
+				return L"--incognito";
+			if (name == L"firefox.exe" || name == L"waterfox.exe" ||
+				name == L"librewolf.exe" || name == L"floorp.exe" ||
+				name == L"palemoon.exe")
+				return L"-private-window";
+			if (name == L"iexplore.exe") return L"-private";
+			return {};
+		}
+
+		bool run_as_shell(std::wstring cmd, DWORD flags)
 		{
 			HWND shell_wnd = GetShellWindow();
 			if (!shell_wnd) return false;
@@ -106,23 +216,30 @@ namespace host
 				CloseHandle(self_tok);
 			}
 
-			wchar_t win_dir[MAX_PATH] = {};
-			const UINT win_len = GetSystemWindowsDirectoryW(win_dir, MAX_PATH);
-			const std::wstring explorer = (win_len > 0 && win_len < MAX_PATH)
-				? (std::wstring(win_dir) + L"\\explorer.exe")
-				: L"C:\\Windows\\explorer.exe";
-			std::wstring cmd = L"\"" + explorer + L"\" \"" + wide_url + L"\"";
-
 			STARTUPINFOW si{};
 			si.cb = sizeof(si);
 			si.dwFlags = STARTF_USESHOWWINDOW;
 			si.wShowWindow = SW_SHOWNORMAL;
 			PROCESS_INFORMATION pi{};
 			const BOOL launched = CreateProcessWithTokenW(primary, LOGON_WITH_PROFILE,
-				explorer.c_str(), cmd.data(), CREATE_NO_WINDOW, nullptr, nullptr,
-				&si, &pi);
+				nullptr, cmd.data(), flags, nullptr, nullptr, &si, &pi);
 			CloseHandle(primary);
 			if (!launched) return false;
+			CloseHandle(pi.hThread);
+			CloseHandle(pi.hProcess);
+			return true;
+		}
+
+		bool launch_direct(std::wstring cmd, DWORD flags)
+		{
+			STARTUPINFOW si{};
+			si.cb = sizeof(si);
+			si.dwFlags = STARTF_USESHOWWINDOW;
+			si.wShowWindow = SW_SHOWNORMAL;
+			PROCESS_INFORMATION pi{};
+			if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+				flags, nullptr, nullptr, &si, &pi))
+				return false;
 			CloseHandle(pi.hThread);
 			CloseHandle(pi.hProcess);
 			return true;
@@ -136,7 +253,42 @@ namespace host
 			std::wstring wide;
 			wide.reserve(url.size());
 			for (char c : url) wide.push_back((wchar_t)(unsigned char)c);
-			if (open_medium_il(wide)) return;
+
+			// Prefer the user's default browser in its private mode so the
+			// approval page does not land in normal browsing history.
+			const std::wstring browser = default_browser_exe();
+			const std::wstring flag = private_flag(browser);
+			if (!browser.empty() && !flag.empty())
+			{
+				const std::wstring cmd = L"\"" + browser + L"\" " + flag + L" \"" + wide + L"\"";
+				if (run_as_shell(cmd, 0)) return;
+				// A normal user cannot duplicate the shell token; launching at
+				// the current integrity level is safe and keeps the flag.
+				if (!is_elevated() && launch_direct(cmd, 0)) return;
+			}
+			if (!browser.empty() && flag.empty())
+			{
+				// Unknown default browser: fall back to Edge InPrivate before
+				// accepting a normal window.
+				const std::wstring edge = edge_exe();
+				if (!edge.empty())
+				{
+					const std::wstring cmd = L"\"" + edge + L"\" --inprivate \"" + wide + L"\"";
+					if (run_as_shell(cmd, 0)) return;
+					if (!is_elevated() && launch_direct(cmd, 0)) return;
+				}
+			}
+
+			// Fall back to the shell association if the default browser could
+			// not be resolved or launched. This is a normal window.
+			wchar_t win_dir[MAX_PATH] = {};
+			const UINT win_len = GetSystemWindowsDirectoryW(win_dir, MAX_PATH);
+			const std::wstring explorer = (win_len > 0 && win_len < MAX_PATH)
+				? (std::wstring(win_dir) + L"\\explorer.exe")
+				: L"C:\\Windows\\explorer.exe";
+			if (run_as_shell(L"\"" + explorer + L"\" \"" + wide + L"\"",
+				CREATE_NO_WINDOW))
+				return;
 
 			HMODULE shell = LoadLibraryA("shell32.dll");
 			if (!shell) return;

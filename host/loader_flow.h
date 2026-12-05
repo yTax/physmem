@@ -49,7 +49,9 @@ namespace host
 	bool SafeHttpsUrl(const std::string& url);
 
 	// Opens an approval URL at the desktop shell's integrity level when
-	// possible, so an elevated host never spawns an elevated browser.
+	// possible, so an elevated host never spawns an elevated browser. The
+	// default browser is asked for a private window so the page stays out of
+	// normal history; the shell association is the fallback.
 	bool OpenApprovalUrl(const std::string& url);
 
 	// Authenticates with the stored DPAPI refresh token (or device code),
