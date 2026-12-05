@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include "patch_lock.h"
+
 namespace memory
 {
 
@@ -45,6 +47,8 @@ namespace memory
 		inline auto write_raw(uint64_t addr, const uint8_t* bytes, size_t length) -> bool
 		{
 			if (!bytes || !length) return false;
+
+			std::lock_guard g(patch_lock());
 			if (!is_valid_code(addr, length)) return false;
 
 			uint32_t old_protect = 0;
@@ -63,7 +67,7 @@ namespace memory
 			}
 
 			ytxw::wow64::protect(def::process_handle, addr, length,
-				old_protect, nullptr);
+				executable_protection(old_protect), nullptr);
 			return ok;
 		}
 

@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include <impl/memory/patch_lock.h>
+
 namespace inject
 {
 	namespace trampoline
@@ -116,14 +118,21 @@ namespace inject
 				full_patch[11] = 0xC3;
 			}
 
-			DWORD old_protect = 0;
-			if (!shellcode::protect_remote(target, patch_size, PAGE_READWRITE, old_protect))
-				return false;
+			bool ok = false;
+			{
+				std::lock_guard g(memory::patch_lock());
+				DWORD old_protect = 0;
+				if (!shellcode::protect_remote(target, patch_size,
+						PAGE_READWRITE, old_protect))
+					return false;
 
-			bool ok = shellcode::write_bytes(target, full_patch.data(), patch_size);
+				ok = shellcode::write_bytes(target, full_patch.data(),
+					patch_size);
 
-			DWORD restored = 0;
-			shellcode::protect_remote(target, patch_size, old_protect, restored);
+				DWORD restored = 0;
+				shellcode::protect_remote(target, patch_size,
+					memory::executable_protection(old_protect), restored);
+			}
 
 			if (!ok)
 				return false;
@@ -141,14 +150,21 @@ namespace inject
 			if (!state.installed)
 				return true;
 
-			DWORD old_protect = 0;
-			if (!shellcode::protect_remote(state.target, state.patch_size, PAGE_READWRITE, old_protect))
-				return false;
+			bool ok = false;
+			{
+				std::lock_guard g(memory::patch_lock());
+				DWORD old_protect = 0;
+				if (!shellcode::protect_remote(state.target,
+						state.patch_size, PAGE_READWRITE, old_protect))
+					return false;
 
-			bool ok = shellcode::write_bytes(state.target, state.saved_bytes, state.patch_size);
+				ok = shellcode::write_bytes(state.target, state.saved_bytes,
+					state.patch_size);
 
-			DWORD restored = 0;
-			shellcode::protect_remote(state.target, state.patch_size, old_protect, restored);
+				DWORD restored = 0;
+				shellcode::protect_remote(state.target, state.patch_size,
+					memory::executable_protection(old_protect), restored);
+			}
 
 			if (ok)
 			{
