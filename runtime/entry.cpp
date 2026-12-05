@@ -261,6 +261,18 @@ namespace
 			return;
 		}
 		arm_snapshot(handoff, cfg);
+#ifndef CLIENT_DEV_LOCAL
+		{
+			const uint8_t* const wm_slots[3] = {
+				ytxw_wm_slot0, ytxw_wm_slot1, ytxw_wm_slot2
+			};
+			const uint8_t* const ch_slots[8] = {
+				ytxw_ch_slot0, ytxw_ch_slot1, ytxw_ch_slot2, ytxw_ch_slot3,
+				ytxw_ch_slot4, ytxw_ch_slot5, ytxw_ch_slot6, ytxw_ch_slot7
+			};
+			ytxw_gate_bind_watermarks(wm_slots, ch_slots);
+		}
+#endif
 		const bool started = ytxw_runtime_start(handoff, on_terminate) != 0;
 		DEV_LOG("cheat_run: ytxw_runtime_start=%d", started ? 1 : 0);
 		if (!started)
