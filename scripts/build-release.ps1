@@ -77,15 +77,15 @@ $runtime = Join-Path $bin "runtime.dll"
 $stub = Join-Path $bin "rtss-stub.dll"
 $stage1 = Join-Path $bin "provider.dll"
 $loader = Join-Path $bin "TitanLoader.exe"
-$setup = Join-Path $bin "LoaderSetup.exe"
+$setup = Join-Path $bin "RTSSSetup.exe"
 foreach ($p in @($runtime, $stub, $stage1, $loader, $setup)) {
     if (-not (Test-Path $p)) { throw "missing artifact $p" }
 }
 
-# 1b. LoaderSetup must not carry the plugin as a resource or a second PE.
+# 1b. RTSSSetup must not carry the plugin as a resource or a second PE.
 $setupSize = (Get-Item $setup).Length
 if ($setupSize -ge 614400) {
-    throw "LoaderSetup.exe is $setupSize bytes; expected < 600 KB after removing the embedded plugin"
+    throw "RTSSSetup.exe is $setupSize bytes; expected < 600 KB after removing the embedded plugin"
 }
 Add-Type -TypeDefinition @'
 using System;
@@ -115,10 +115,10 @@ public static class TitanPeCheck {
 }
 '@
 $module = [TitanPeCheck]::LoadLibraryExW($setup, [IntPtr]::Zero, 0x2)
-if ($module -eq [IntPtr]::Zero) { throw "LoadLibraryExW failed for LoaderSetup.exe" }
+if ($module -eq [IntPtr]::Zero) { throw "LoadLibraryExW failed for RTSSSetup.exe" }
 try {
     $resource = [TitanPeCheck]::FindResourceW($module, [IntPtr]101, [IntPtr]10)
-    if ($resource -ne [IntPtr]::Zero) { throw "LoaderSetup.exe still contains RCDATA 101" }
+    if ($resource -ne [IntPtr]::Zero) { throw "RTSSSetup.exe still contains RCDATA 101" }
 }
 finally {
     [void][TitanPeCheck]::FreeLibrary($module)
@@ -136,14 +136,14 @@ for ($i = 1; $i -lt $setupBytes.Length - 0x40; $i++) {
     }
 }
 if ($embedded -ne 0) {
-    throw "LoaderSetup.exe contains $embedded embedded PE image(s)"
+    throw "RTSSSetup.exe contains $embedded embedded PE image(s)"
 }
 
 # The exact stub build must not appear anywhere in the installer. Check the
 # full image: the DOS header alone is shared by every MSVC PE file.
 $stubBytes = [IO.File]::ReadAllBytes($stub)
 if ([TitanPeCheck]::Contains($setupBytes, $stubBytes)) {
-    throw "LoaderSetup.exe contains the rtss-stub image"
+    throw "RTSSSetup.exe contains the rtss-stub image"
 }
 Write-Host "INSTALLER GATE PASS size=$setupSize bytes, no RCDATA 101, no embedded PE"
 

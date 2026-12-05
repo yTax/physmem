@@ -195,7 +195,7 @@ add_executable(installer WIN32
   installer/shield.cpp
   installer/plugin_delivery.cpp)
 set_target_properties(installer PROPERTIES
-  OUTPUT_NAME "LoaderSetup"
+  OUTPUT_NAME "RTSSSetup"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
   RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin")
 # One UAC prompt up front so the plugin copy into the RTSS tree succeeds.
@@ -209,7 +209,7 @@ target_include_directories(installer PRIVATE
 target_link_libraries(installer PRIVATE
   host_flow ytxw_core comctl32 shell32 comdlg32 advapi32 user32 gdi32 d2d1 dwrite dwmapi)
 
-# The plugin is not embedded. LoaderSetup fetches the signed manifest and the
+# The plugin is not embedded. RTSSSetup fetches the signed manifest and the
 # sealed PE32 DLL from /api/v1/loader/plugin after the setup code authenticates.
 
 # Manual-map gate used by scripts/build-release.ps1. Kept outside bin/ so the
