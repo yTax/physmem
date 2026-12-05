@@ -24,6 +24,7 @@
 #include <core/overlay/menu/sections/enemies_data.h>
 #include <core/overlay/menu/helpers/cloud_configs.h>
 #include "runtime_session.h"
+#include <ytxw/mapper.h>
 #include <vector>
 
 namespace sections
@@ -64,6 +65,9 @@ namespace sections
 			inline uint64_t                last_autosave_check_ms = 0;
 			inline std::atomic<bool>       autosave_in_flight { false };
 			inline std::atomic<bool>       autoload_ready { false };
+			inline std::atomic<bool>       autoload_fetched { false };
+			inline bool                    pending_autoload_has_entry = false;
+			inline cloud_configs::Entry    pending_autoload_entry{};
 			inline bool                    keep_binds = true;
 			inline std::unordered_map<std::string, int> profile_keybinds;
 			inline std::atomic<bool>       stopping { false };
@@ -72,10 +76,11 @@ namespace sections
 			inline std::mutex              mutation_mu;
 			inline std::condition_variable mutation_cv;
 			inline std::deque<std::function<void()>> mutation_jobs;
-			inline std::thread             mutation_thread;
+			inline HANDLE                  mutation_thread = nullptr;
+			inline DWORD                   mutation_tid = 0;
 			inline bool                    mutation_quit = false;
 
-			inline auto mutation_main() -> void
+			inline DWORD WINAPI mutation_main(LPVOID)
 			{
 				for (;;)
 				{
@@ -85,7 +90,7 @@ namespace sections
 						mutation_cv.wait(lock, [] {
 							return mutation_quit || !mutation_jobs.empty();
 						});
-						if (mutation_quit) return;
+						if (mutation_quit) return 0;
 						job = std::move(mutation_jobs.front());
 						mutation_jobs.pop_front();
 					}
@@ -98,10 +103,15 @@ namespace sections
 				if (stopping.load(std::memory_order_acquire)) return false;
 				{
 					std::lock_guard<std::mutex> lock(mutation_mu);
-					if (mutation_quit) return false;
+					if (mutation_quit || stopping.load(std::memory_order_acquire)) return false;
+					if (!mutation_thread)
+					{
+						DWORD tid = 0;
+						mutation_thread = CreateThread(nullptr, 0, mutation_main, nullptr, 0, &tid);
+						if (!mutation_thread) return false;
+						mutation_tid = tid;
+					}
 					mutation_jobs.push_back(std::move(job));
-					if (!mutation_thread.joinable())
-						mutation_thread = std::thread(mutation_main);
 				}
 				mutation_cv.notify_one();
 				return true;
@@ -192,6 +202,11 @@ namespace sections
 				if (!refreshing.compare_exchange_strong(expected, true)) return;
 				{
 					std::lock_guard<std::mutex> lk(cache_mu);
+					if (stopping.load(std::memory_order_acquire))
+					{
+						refreshing.store(false, std::memory_order_release);
+						return;
+					}
 					if (refresh_thread)
 					{
 						if (WaitForSingleObject(refresh_thread, 0) == WAIT_OBJECT_0)
@@ -215,29 +230,66 @@ namespace sections
 				}
 			}
 
-			inline auto shutdown() -> void
+			// Signals stop, cancels in-flight WinHTTP handles, and joins both
+			// background threads within timeout_ms. Returns true only when
+			// neither thread is still running inside mapped memory.
+			inline auto shutdown(uint32_t timeout_ms) -> bool
 			{
 				stopping.store(true, std::memory_order_release);
+				HANDLE m_handle = nullptr;
+				DWORD m_tid = 0;
 				{
 					std::lock_guard<std::mutex> lock(mutation_mu);
 					mutation_quit = true;
+					mutation_jobs.clear();
+					m_handle = mutation_thread;
+					m_tid = mutation_tid;
 				}
 				mutation_cv.notify_all();
-				if (mutation_thread.joinable() &&
-					mutation_thread.get_id() != std::this_thread::get_id())
-					mutation_thread.join();
+				ytxw::mapper::ClosePanicHandles();
 
-				HANDLE h = nullptr;
+				bool mutation_done = true;
+				if (m_handle && m_tid != GetCurrentThreadId())
+				{
+					if (WaitForSingleObject(m_handle, (DWORD)timeout_ms) == WAIT_OBJECT_0)
+					{
+						std::lock_guard<std::mutex> lock(mutation_mu);
+						if (mutation_thread == m_handle)
+						{
+							CloseHandle(mutation_thread);
+							mutation_thread = nullptr;
+							mutation_tid = 0;
+						}
+					}
+					else
+					{
+						mutation_done = false;
+					}
+				}
+
+				HANDLE r_handle = nullptr;
 				{
 					std::lock_guard<std::mutex> lk(cache_mu);
-					h = refresh_thread;
-					refresh_thread = nullptr;
+					r_handle = refresh_thread;
 				}
-				if (h)
+				bool refresh_done = true;
+				if (r_handle)
 				{
-					WaitForSingleObject(h, 400);
-					CloseHandle(h);
+					if (WaitForSingleObject(r_handle, (DWORD)timeout_ms) == WAIT_OBJECT_0)
+					{
+						std::lock_guard<std::mutex> lk(cache_mu);
+						if (refresh_thread == r_handle)
+						{
+							CloseHandle(refresh_thread);
+							refresh_thread = nullptr;
+						}
+					}
+					else
+					{
+						refresh_done = false;
+					}
 				}
+				return mutation_done && refresh_done;
 			}
 
 			inline auto ensure_cache() -> void
@@ -387,6 +439,7 @@ namespace sections
 						active_config_name = cached.name;
 						last_saved_body = in.body;
 					}
+					autoload_ready.store(true, std::memory_order_release);
 					upsert_cached_entry(cached);
 					invalidate();
 					request_refresh_async();
@@ -438,6 +491,7 @@ namespace sections
 						active_config_name = resolved_name;
 						last_saved_body = snapshot;
 					}
+					autoload_ready.store(true, std::memory_order_release);
 					if (!e.autoload && !e.id.empty())
 						set_autoload(resolved_name, true);
 				}
@@ -583,34 +637,81 @@ namespace sections
 
 			inline std::atomic<bool> autoload_done { false };
 
+			// Runs off the overlay thread: fetches the cloud list and target
+			// body over HTTPS, then hands it to tick_autosave() so
+			// deserialize_cloud() always mutates cfg->options/locations on the
+			// overlay thread with zero data races.
 			inline auto autoload_if_set() -> bool
 			{
 				if (autoload_done.exchange(true)) return false;
 				if (!refresh(true)) return false;
 				auto name = get_autoload_name();
-				bool loaded = false;
+				cloud_configs::Entry fetched{};
+				bool has_entry = false;
 				if (!name.empty())
 				{
-					loaded = load_config(name);
-					if (!loaded) return false;
+					if (!lookup_entry(name, &fetched)) return false;
+					has_entry = true;
 				}
-				else
 				{
-					const std::string baseline = serialize_current();
 					std::lock_guard<std::mutex> lk(cache_mu);
-					last_saved_body = baseline;
+					pending_autoload_has_entry = has_entry;
+					pending_autoload_entry = std::move(fetched);
 				}
-				autoload_ready.store(true, std::memory_order_release);
-				return loaded;
+				autoload_fetched.store(true, std::memory_order_release);
+				return has_entry;
 			}
 
-			// Debounced cloud autosave called from the overlay thread. Keeps
-			// the active owned profile synced (or creates private "Default"
-			// on first change) while staying strictly below the 30/15m write
-			// limit and never delaying Panic teardown.
+			// Debounced cloud autosave called from the overlay thread. Also
+			// applies the fetched startup profile on the overlay thread so
+			// cfg->options and locations are never mutated cross-thread.
 			inline auto tick_autosave(bool menu_closed_now) -> void
 			{
 				if (stopping.load(std::memory_order_acquire)) return;
+
+				if (autoload_fetched.exchange(false, std::memory_order_acq_rel))
+				{
+					if (autoload_ready.load(std::memory_order_acquire)) return;
+					bool has_entry = false;
+					cloud_configs::Entry pending{};
+					{
+						std::lock_guard<std::mutex> lk(cache_mu);
+						has_entry = pending_autoload_has_entry;
+						pending_autoload_has_entry = false;
+						if (has_entry) pending = std::move(pending_autoload_entry);
+					}
+					if (has_entry)
+					{
+						if (deserialize_apply(pending.body, pending.marketplace))
+						{
+							const std::string resolved_name = pending.title.empty() ? pending.id : pending.title;
+							const std::string snapshot = serialize_current();
+							if (!pending.marketplace)
+							{
+								{
+									std::lock_guard<std::mutex> lk(cache_mu);
+									active_config_id = pending.id;
+									active_config_name = resolved_name;
+									last_saved_body = snapshot;
+								}
+								if (!pending.autoload && !pending.id.empty())
+									set_autoload(resolved_name, true);
+							}
+							autoload_ready.store(true, std::memory_order_release);
+						}
+					}
+					else
+					{
+						const std::string baseline = serialize_current();
+						{
+							std::lock_guard<std::mutex> lk(cache_mu);
+							last_saved_body = baseline;
+						}
+						autoload_ready.store(true, std::memory_order_release);
+					}
+					return;
+				}
+
 				if (!autoload_ready.load(std::memory_order_acquire)) return;
 				if (autosave_in_flight.load(std::memory_order_acquire)) return;
 				if (!cloud_configs::available()) return;
@@ -701,6 +802,7 @@ namespace sections
 						active_config_name = cached.name;
 						last_saved_body = in.body;
 					}
+					autoload_ready.store(true, std::memory_order_release);
 					upsert_cached_entry(cached);
 				});
 				if (!queued)
@@ -909,7 +1011,7 @@ namespace sections
 				auto idx = backend::load_index();
 				std::vector<const backend::entry_t*> rows;
 				for (const auto& e : idx) if (matches(e.name)) rows.push_back(&e);
-				std::sort(rows.begin(), rows.end(), [](const backend::entry_t* a, const backend::entry_t* b) {
+				std::stable_sort(rows.begin(), rows.end(), [](const backend::entry_t* a, const backend::entry_t* b) {
 					if (a->favorite != b->favorite) return a->favorite;
 					return a->modified > b->modified;
 				});

@@ -21,6 +21,7 @@
 #include <ytxw/crypto.h>
 #include <ytxw/diag.h>
 #include <ytxw/loader_client.h>
+#include <ytxw/mapper.h>
 #include <ytxw/net.h>
 
 #include "common/registry_string.h"
@@ -1087,6 +1088,7 @@ namespace
 	{
 		if (!g_running.load(std::memory_order_acquire)) return;
 		g_cancel.store(true, std::memory_order_release);
+		ytxw::mapper::ClosePanicHandles();
 		installer::UiModel m = g_ui.Model();
 		m.cancelling = true;
 		m.progress_detail = L"Cancelling...";
@@ -1491,6 +1493,7 @@ namespace
 			{
 				g_closing = true;
 				g_cancel.store(true, std::memory_order_release);
+				ytxw::mapper::ClosePanicHandles();
 				installer::UiModel m = g_ui.Model();
 				m.cancelling = true;
 				m.progress_detail = L"Cancelling...";

@@ -12,12 +12,17 @@ static std::string strip_imgui_suffix(const std::string& s)
     return p == std::string::npos ? s : s.substr(0, p);
 }
 
+static SRWLOCK g_config_init_lock = SRWLOCK_INIT;
+
 void c_config::init_config()
 {
     static bool init = false;
+    AcquireSRWLockExclusive(&g_config_init_lock);
+    struct UnlockGuard { ~UnlockGuard() { ReleaseSRWLockExclusive(&g_config_init_lock); } } unlock_guard;
 
-    if (!std::exchange(init, true))
+    if (!init)
     {
+        init = true;
         add_option<checkbox_t>("Enable Visuals",  true, true);
         add_option<multi_dropdown_t>("Targets##esp", bool_t{ true, false, false, true }, string_t{ "Players", "Peds", "Dead", "Friends" });
         add_option<checkbox_t>("Visible Check##esp",  true);

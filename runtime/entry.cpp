@@ -195,24 +195,39 @@ namespace
 
 	auto restore_and_join() -> bool
 	{
-		if (auto fn = features::exploits::actions::config_shutdown) fn();
 		// A start failure can exit before the engine or any feature was
 		// initialized; running feature teardown against that state faults in a
 		// mapped x86 image where stack SEH is unavailable.
 		if (g_engine_initialized.load(std::memory_order_acquire))
 			game::cleanup::restore_all();
 
-		// Keep this thread alive until every worker and the watcher really
-		// exited. PanicUnmap calls PluginShutdown and refuses to free the
-		// image while this joins; a stuck worker must surface as a false
-		// result, never as a clean stop that frees live code.
+		// Keep this thread alive until every worker, the watcher, and any
+		// cloud-config background thread have exited. PanicUnmap calls
+		// PluginShutdown and refuses to free the image while this joins; a
+		// stuck worker must surface as a false result, never as a clean stop
+		// that frees live code.
 		bool workers_ok = false;
 		bool watch_ok = false;
+		bool configs_ok = false;
 		for (;;)
 		{
+			if (!configs_ok)
+			{
+				auto fn = features::exploits::actions::config_shutdown;
+				// Abort in-flight config I/O immediately; only consider it
+				// completely closed once worker_overlay has also exited so no
+				// new background refresh/autosave can start afterwards.
+				const bool done = !fn || fn(workers_ok ? 500 : 0);
+				if (workers_ok && done) configs_ok = true;
+			}
 			workers_ok = game::threads::stop_all(workers_ok ? 200 : 700);
 			watch_ok = ytxw_runtime_stop_joined(watch_ok ? 200 : 700) != 0;
-			if (workers_ok && watch_ok) break;
+			if (workers_ok && !configs_ok)
+			{
+				auto fn = features::exploits::actions::config_shutdown;
+				configs_ok = !fn || fn(500);
+			}
+			if (workers_ok && watch_ok && configs_ok) break;
 			Sleep(10);
 		}
 
@@ -309,6 +324,7 @@ namespace
 
 		async_invoker::start();
 		features::exploits::bind_actions();
+		if (auto fn = features::exploits::actions::config_init) fn();
 		game::threads::start_all();
 
 		if (auto fn = features::exploits::actions::config_autoload) fn();
