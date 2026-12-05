@@ -7,10 +7,12 @@
 // approve the PC. The keyboard, mouse, and panel are released before that step,
 // so the code is always displayed on a lit screen.
 #include <windows.h>
+#include <windowsx.h>
 #include <commdlg.h>
 #include <shlobj.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -25,35 +27,44 @@
 #include "loader_flow.h"
 #include "plugin_delivery.h"
 #include "product_config.h"
+#include "setup_ui.h"
 #include "shield.h"
 
 namespace
 {
-	constexpr int kWindowWidth = 620;
-	constexpr int kWindowHeight = 520;
 	constexpr UINT WM_SET_STATUS = WM_APP + 1;
 	constexpr UINT WM_INSTALL_DONE = WM_APP + 2;
 	constexpr UINT WM_SET_ACTIVATION = WM_APP + 3;
+	constexpr UINT WM_SET_STAGE = WM_APP + 4;
+	constexpr UINT_PTR kAnimTimerId = 1;
+	constexpr UINT kEditControlId = 2001;
 
 	HWND g_main_wnd = nullptr;
 	HWND g_code_edit = nullptr;
-	HWND g_path_edit = nullptr;
-	HWND g_status = nullptr;
-	HWND g_install_button = nullptr;
-	HWND g_activate_code = nullptr;
-	HWND g_activate_open = nullptr;
-	HWND g_hint = nullptr;
-	HFONT g_code_font = nullptr;
-	HBRUSH g_background = nullptr;
-	HBRUSH g_field = nullptr;
+	WNDPROC g_orig_edit_proc = nullptr;
+	installer::SetupUi g_ui;
+	std::wstring g_rtss_dir;
 	HANDLE g_worker_thread = nullptr;
 	std::atomic<bool> g_running{ false };
 	std::atomic<bool> g_cancel{ false };
 	bool g_closing = false;
 	bool g_setup_succeeded = false;
 	std::string g_activation_url;
+	std::string g_activation_code;
 	uint8_t g_cached_code_hash[32] = {};
 	std::string g_cached_bootstrap_token;
+
+	struct StageUpdate
+	{
+		installer::UiView view = installer::UiView::kFetch;
+		installer::StageState stages[3] = {
+			installer::StageState::kPending,
+			installer::StageState::kPending,
+			installer::StageState::kPending
+		};
+		float progress = 0.0f;
+		std::wstring detail;
+	};
 
 	std::wstring utf8_to_wide(const std::string& text)
 	{
@@ -87,26 +98,43 @@ namespace
 		return true;
 	}
 
-	void prefill_from_clipboard(HWND edit)
+	bool read_clipboard_text(std::string* out)
 	{
-		if (!OpenClipboard(nullptr)) return;
+		if (!out) return false;
+		out->clear();
+		if (!OpenClipboard(nullptr)) return false;
 		HANDLE data = GetClipboardData(CF_TEXT);
 		if (data)
 		{
 			const char* text = (const char*)GlobalLock(data);
 			if (text)
 			{
-				std::string candidate(text);
+				out->assign(text);
 				GlobalUnlock(data);
-				while (!candidate.empty() &&
-					(candidate.back() == '\r' || candidate.back() == '\n' ||
-					 candidate.back() == ' '))
-					candidate.pop_back();
-				if (setup_code_shape(candidate))
-					SetWindowTextW(edit, utf8_to_wide(candidate).c_str());
 			}
 		}
 		CloseClipboard();
+		while (!out->empty() &&
+			(out->back() == '\r' || out->back() == '\n' || out->back() == ' ' || out->back() == '\t'))
+			out->pop_back();
+		size_t lead = 0;
+		while (lead < out->size() &&
+			((*out)[lead] == '\r' || (*out)[lead] == '\n' || (*out)[lead] == ' ' || (*out)[lead] == '\t'))
+			++lead;
+		if (lead > 0) out->erase(0, lead);
+		return !out->empty();
+	}
+
+	bool prefill_from_clipboard(HWND edit)
+	{
+		std::string candidate;
+		if (!read_clipboard_text(&candidate)) return false;
+		const bool valid = setup_code_shape(candidate);
+		if (valid && edit)
+			SetWindowTextW(edit, utf8_to_wide(candidate).c_str());
+		if (!candidate.empty())
+			ytxw::crypto::SecureWipe(candidate.data(), candidate.size());
+		return valid;
 	}
 
 	std::wstring normalize_rtss_dir(std::wstring path)
@@ -143,7 +171,8 @@ namespace
 
 	void set_status(const std::wstring& text)
 	{
-		if (g_status) SetWindowTextW(g_status, text.c_str());
+		g_ui.Model().progress_detail = text;
+		g_ui.Invalidate();
 	}
 
 	void post_status(const std::wstring& text)
@@ -153,6 +182,26 @@ namespace
 		auto* copy = new std::wstring(text);
 		if (!PostMessageW(owner, WM_SET_STATUS, 0, (LPARAM)copy))
 			delete copy;
+	}
+
+	void post_stage(installer::UiView view,
+	                installer::StageState s0,
+	                installer::StageState s1,
+	                installer::StageState s2,
+	                float progress,
+	                const std::wstring& detail)
+	{
+		HWND owner = g_main_wnd;
+		if (!owner) return;
+		auto* update = new StageUpdate();
+		update->view = view;
+		update->stages[0] = s0;
+		update->stages[1] = s1;
+		update->stages[2] = s2;
+		update->progress = progress;
+		update->detail = detail;
+		if (!PostMessageW(owner, WM_SET_STAGE, 0, (LPARAM)update))
+			delete update;
 	}
 
 	void copy_to_clipboard(const std::string& text)
@@ -470,7 +519,13 @@ namespace
 	struct InstallOutcome
 	{
 		bool ok = false;
+		bool rtss_started = false;
+		bool token_cached = false;
+		bool can_retry = true;
+		installer::ErrorStage error_stage = installer::ErrorStage::kInstall;
+		std::wstring title;
 		std::wstring message;
+		std::wstring note;
 	};
 
 	InstallOutcome run_setup(InstallRequest* request)
@@ -494,14 +549,18 @@ namespace
 		const std::string arch = "x64";
 
 		// Ensure RTSS is installed and stopped BEFORE spending the single-use setup code.
-		post_status(L"Looking for RivaTuner Statistics Server...");
+		post_stage(installer::UiView::kFetch,
+			installer::StageState::kActive, installer::StageState::kPending, installer::StageState::kPending,
+			0.14f, L"Checking RivaTuner Statistics Server...");
 		std::wstring rtss_dir = normalize_rtss_dir(request->rtss_dir);
 		if (rtss_dir.empty()) rtss_dir = rtss_directory();
 		std::wstring rtss_exe = rtss_dir + L"\\RTSS.exe";
 		bool rtss_present = GetFileAttributesW(rtss_exe.c_str()) != INVALID_FILE_ATTRIBUTES;
 		if (!rtss_present)
 		{
-			post_status(L"Installing RivaTuner Statistics Server (first-time setup)...");
+			post_stage(installer::UiView::kFetch,
+				installer::StageState::kActive, installer::StageState::kPending, installer::StageState::kPending,
+				0.22f, L"Installing RivaTuner Statistics Server (first-time setup)...");
 			std::wstring rtss_err;
 			(void)shield::InstallRtssViaWinget(rtss_dir, &rtss_err);
 			const std::wstring reg_dir = rtss_directory();
@@ -513,9 +572,12 @@ namespace
 			rtss_present = GetFileAttributesW(rtss_exe.c_str()) != INVALID_FILE_ATTRIBUTES;
 			if (!rtss_present)
 			{
+				outcome.error_stage = installer::ErrorStage::kCode;
+				outcome.title = L"RTSS was not found";
+				outcome.can_retry = true;
 				outcome.message = rtss_err.empty()
 					? L"RivaTuner Statistics Server could not be installed automatically. "
-					  L"Install RTSS 7.3.7 into the folder above, then run setup again."
+					  L"Install RTSS 7.3.7 into the selected folder, then click Retry Install."
 					: rtss_err;
 				return outcome;
 			}
@@ -523,16 +585,24 @@ namespace
 
 		if (shield::RtssRunning())
 		{
-			post_status(L"Closing RivaTuner Statistics Server to update the plugin...");
+			post_stage(installer::UiView::kFetch,
+				installer::StageState::kActive, installer::StageState::kPending, installer::StageState::kPending,
+				0.26f, L"Closing RivaTuner Statistics Server to update the plugin...");
 			if (!shield::CloseRtss(6000))
 			{
+				outcome.error_stage = installer::ErrorStage::kInstall;
+				outcome.title = L"Plugin file is in use";
+				outcome.can_retry = true;
+				outcome.token_cached = !g_cached_bootstrap_token.empty();
 				outcome.message = L"RivaTuner Statistics Server is still holding the plugin file. "
-					L"Right-click it in the system tray, choose Close, and click Complete Setup.";
+					L"Right-click its tray icon, choose Close, then click Retry Install.";
 				return outcome;
 			}
 		}
 
-		post_status(L"Checking your setup code...");
+		post_stage(installer::UiView::kFetch,
+			installer::StageState::kDone, installer::StageState::kActive, installer::StageState::kPending,
+			0.38f, L"Verifying setup code...");
 		std::string bootstrap_token;
 		const bool have_cache = !g_cached_bootstrap_token.empty();
 		bool use_cache = false;
@@ -570,7 +640,10 @@ namespace
 			if (!bootstrapped)
 			{
 				ytxw::crypto::SecureWipe(bootstrap_token.data(), bootstrap_token.size());
-				outcome.message = L"That setup code was not accepted. Copy it again from the portal; "
+				outcome.error_stage = installer::ErrorStage::kCode;
+				outcome.title = L"Setup code not accepted";
+				outcome.can_retry = false;
+				outcome.message = L"That setup code was not accepted. Copy a fresh code from your dashboard; "
 					L"codes expire and only work once.";
 				return outcome;
 			}
@@ -621,7 +694,9 @@ namespace
 		// Fetch and verify the signed plugin while the bootstrap token is in RAM.
 		// Nothing is written to disk until the manifest, envelope, metadata, and
 		// PE32 shape all pass.
-		post_status(L"Downloading the plugin...");
+		post_stage(installer::UiView::kFetch,
+			installer::StageState::kDone, installer::StageState::kActive, installer::StageState::kPending,
+			0.52f, L"Fetching signed plugin manifest...");
 		std::vector<uint8_t> plugin_bytes;
 		ytxw::net::PinnedEndpoint fallback;
 		product::fallback_endpoint(&fallback, ytxw::YTXW_HOST_SHARED_PROCESS);
@@ -632,17 +707,46 @@ namespace
 			[&](const char* stage, bool ok, int32_t code)
 			{
 				emit_stage(stage, ok ? "ok" : "fail", code);
+				if (ok && stage)
+				{
+					if (strcmp(stage, "plugin_manifest") == 0)
+					{
+						post_stage(installer::UiView::kFetch,
+							installer::StageState::kDone, installer::StageState::kDone, installer::StageState::kActive,
+							0.70f, L"Decrypting sealed plugin stream...");
+					}
+					else if (strcmp(stage, "plugin_download") == 0)
+					{
+						post_stage(installer::UiView::kFetch,
+							installer::StageState::kDone, installer::StageState::kDone, installer::StageState::kActive,
+							0.88f, L"Verifying plugin signature & image...");
+					}
+					else if (strcmp(stage, "plugin_verify") == 0)
+					{
+						post_stage(installer::UiView::kFetch,
+							installer::StageState::kDone, installer::StageState::kDone, installer::StageState::kDone,
+							1.0f, L"Plugin verified in memory.");
+					}
+				}
 			},
 			&plugin_error, &plugin_code);
 		if (!plugin_ok)
 		{
-			if (plugin_code == installer::PluginStepCode::kUnauthorized ||
-				plugin_code == installer::PluginStepCode::kForbidden)
+			const bool drop_token =
+				plugin_code == installer::PluginStepCode::kUnauthorized ||
+				plugin_code == installer::PluginStepCode::kForbidden;
+			if (drop_token)
 				wipe_bootstrap();
 			else
 				ytxw::crypto::SecureWipe(bootstrap_token.data(), bootstrap_token.size());
+			outcome.error_stage = installer::ErrorStage::kCode;
+			outcome.title = (plugin_code == installer::PluginStepCode::kVersionRejected)
+				? L"Installer update required"
+				: (drop_token ? L"Setup access rejected" : L"Plugin download failed");
+			outcome.token_cached = !g_cached_bootstrap_token.empty();
+			outcome.can_retry = !drop_token && plugin_code != installer::PluginStepCode::kVersionRejected;
 			outcome.message = plugin_error.empty()
-				? L"The plugin could not be downloaded. Click Complete Setup to retry."
+				? L"The plugin could not be downloaded. Click Retry Install to try again."
 				: plugin_error;
 			return outcome;
 		}
@@ -655,13 +759,17 @@ namespace
 		if (!shell_user.Begin())
 		{
 			ytxw::crypto::SecureWipe(plugin_bytes.data(), plugin_bytes.size());
+			outcome.error_stage = installer::ErrorStage::kApprove;
+			outcome.title = L"Desktop profile unavailable";
+			outcome.token_cached = !g_cached_bootstrap_token.empty();
+			outcome.can_retry = true;
 			outcome.message = L"Could not switch to the desktop user's profile. "
-				L"Close other setup windows and run setup again.";
+				L"Close other setup windows and click Retry Install.";
 			wipe_local_bootstrap();
 			return outcome;
 		}
 
-		post_status(L"Waiting for you to approve this PC...");
+		post_status(L"Waiting for browser approval...");
 		std::string refresh_token;
 		std::string token_error;
 		const bool approved = host::AcquireTokensDeferred(
@@ -672,15 +780,21 @@ namespace
 		{
 			ytxw::crypto::SecureWipe(plugin_bytes.data(), plugin_bytes.size());
 			wipe_refresh(&refresh_token);
-			outcome.message = g_cancel.load(std::memory_order_acquire)
-				? L"Setup cancelled."
-				: (L"This PC was not approved. Approve the sign-in code in the browser, "
-					L"then run setup again with a fresh code.");
+			const bool cancelled = g_cancel.load(std::memory_order_acquire);
+			outcome.error_stage = installer::ErrorStage::kApprove;
+			outcome.title = cancelled ? L"Setup cancelled" : L"Browser approval timed out";
+			outcome.token_cached = !g_cached_bootstrap_token.empty();
+			outcome.can_retry = true;
+			outcome.message = cancelled
+				? L"Approval was cancelled before completion. Click Retry Install when you are ready."
+				: L"This PC was not approved in time. Click Retry Install to generate a fresh sign-in code.";
 			wipe_local_bootstrap();
 			return outcome;
 		}
 
-		post_status(L"Quieting background scanners...");
+		post_stage(installer::UiView::kInstall,
+			installer::StageState::kActive, installer::StageState::kPending, installer::StageState::kPending,
+			0.30f, L"Preparing host environment...");
 		const std::wstring scanner_notes = shield::QuietScanners();
 
 		// The user may have reopened RTSS during browser approval.
@@ -688,13 +802,19 @@ namespace
 		{
 			ytxw::crypto::SecureWipe(plugin_bytes.data(), plugin_bytes.size());
 			wipe_refresh(&refresh_token);
-			outcome.message = L"RivaTuner Statistics Server is holding the plugin file. "
-				L"Close it from the tray, click Complete Setup again, then start it.";
+			outcome.error_stage = installer::ErrorStage::kInstall;
+			outcome.title = L"Plugin file is in use";
+			outcome.token_cached = !g_cached_bootstrap_token.empty();
+			outcome.can_retry = true;
+			outcome.message = L"RivaTuner Statistics Server reopened and is holding OverlayBridge.dll. "
+				L"Right-click its tray icon, choose Close, then click Retry Install.";
 			wipe_local_bootstrap();
 			return outcome;
 		}
 
-		post_status(L"Installing the plugin...");
+		post_stage(installer::UiView::kInstall,
+			installer::StageState::kDone, installer::StageState::kActive, installer::StageState::kPending,
+			0.62f, L"Writing verified plugin...");
 		shield::Session quiet;
 		std::wstring quiet_error;
 		const bool quiet_ok = quiet.Begin(&quiet_error);
@@ -711,8 +831,13 @@ namespace
 		if (!installed)
 		{
 			wipe_refresh(&refresh_token);
+			outcome.error_stage = installer::ErrorStage::kInstall;
+			outcome.title = (write_code == installer::PluginStepCode::kSharingViolation)
+				? L"Plugin file is in use" : L"Plugin write failed";
+			outcome.token_cached = !g_cached_bootstrap_token.empty();
+			outcome.can_retry = true;
 			outcome.message = write_detail.empty()
-				? L"The plugin file could not be written. Close RivaTuner Statistics Server and try again."
+				? L"The plugin file could not be written. Close RivaTuner Statistics Server and click Retry Install."
 				: write_detail;
 			wipe_local_bootstrap();
 			return outcome;
@@ -720,7 +845,9 @@ namespace
 
 		// Persist the bootstrap token and refresh token only after the plugin is
 		// in place. All three writes are under the shell user's DPAPI profile.
-		post_status(L"Storing your local credential...");
+		post_stage(installer::UiView::kInstall,
+			installer::StageState::kDone, installer::StageState::kDone, installer::StageState::kActive,
+			0.84f, L"Sealing local credential...");
 		bool sealed = false;
 		bool self_test = false;
 		bool committed = false;
@@ -750,6 +877,10 @@ namespace
 			if (!had_previous)
 				installer::RollbackInstalledPlugin(rtss_dir);
 			wipe_refresh(&refresh_token);
+			outcome.error_stage = installer::ErrorStage::kInstall;
+			outcome.title = L"Credential seal failed";
+			outcome.token_cached = !g_cached_bootstrap_token.empty();
+			outcome.can_retry = true;
 			outcome.message = !sealed
 				? L"Could not store the local credential for this Windows account."
 				: (!self_test
@@ -765,18 +896,26 @@ namespace
 		else
 			emit("plugin_enable", "ok");
 
-		post_status(L"Starting RivaTuner Statistics Server...");
+		post_stage(installer::UiView::kInstall,
+			installer::StageState::kDone, installer::StageState::kDone, installer::StageState::kActive,
+			0.96f, L"Starting RivaTuner Statistics Server...");
 		const bool started = shield::LaunchRtssDesktopUser(rtss_exe);
 
 		emit("done", "ok");
 		outcome.ok = true;
-		outcome.message = started
-			? (L"Setup complete.\n\nRivaTuner Statistics Server is running in your system tray — "
-				L"press Ctrl+Alt+F9 once inside the game.\n" + scanner_notes +
-				(quiet_ok ? L"" : L"\n" + quiet_error))
-			: (L"Setup complete.\n\nStart RivaTuner Statistics Server, "
-				L"then press Ctrl+Alt+F9 in the game.\n" + scanner_notes +
-				(quiet_ok ? L"" : L"\n" + quiet_error));
+		outcome.rtss_started = started;
+		std::wstring note;
+		if (!scanner_notes.empty()) note = scanner_notes;
+		if (!quiet_ok && !quiet_error.empty())
+		{
+			if (!note.empty()) note += L" ";
+			note += quiet_error;
+		}
+		for (wchar_t& ch : note)
+		{
+			if (ch == L'\r' || ch == L'\n') ch = L' ';
+		}
+		outcome.note = note;
 		wipe_bootstrap();
 		return outcome;
 	}
@@ -798,6 +937,63 @@ namespace
 		return 0;
 	}
 
+	void sync_timer(HWND hwnd)
+	{
+		if (!hwnd) return;
+		if (g_ui.NeedsTimer())
+		{
+			const UINT interval = (g_ui.Model().view == installer::UiView::kApprove) ? 250 : 33;
+			SetTimer(hwnd, kAnimTimerId, interval, nullptr);
+		}
+		else
+		{
+			KillTimer(hwnd, kAnimTimerId);
+		}
+	}
+
+	void refresh_rtss_status()
+	{
+		installer::UiModel& m = g_ui.Model();
+		m.rtss_dir = g_rtss_dir;
+		m.rtss_detected = GetFileAttributesW((g_rtss_dir + L"\\RTSS.exe").c_str()) != INVALID_FILE_ATTRIBUTES;
+		g_ui.Invalidate();
+	}
+
+	void sync_code_state(bool from_clipboard)
+	{
+		if (!g_code_edit) return;
+		wchar_t buf[256] = {};
+		GetWindowTextW(g_code_edit, buf, 256);
+		std::string code = wide_to_utf8(buf);
+		while (!code.empty() && (code.back() == ' ' || code.back() == '\r' || code.back() == '\n' || code.back() == '\t'))
+			code.pop_back();
+		size_t lead = 0;
+		while (lead < code.size() && (code[lead] == ' ' || code[lead] == '\r' || code[lead] == '\n' || code[lead] == '\t'))
+			++lead;
+		if (lead > 0) code.erase(0, lead);
+
+		installer::UiModel& m = g_ui.Model();
+		m.code_len = code.size();
+		m.code_valid = setup_code_shape(code);
+		m.clipboard_detected = from_clipboard && m.code_valid;
+		if (m.code_valid) m.inline_hint.clear();
+		ytxw::crypto::SecureWipe(code.data(), code.size());
+		ytxw::crypto::SecureWipe((uint8_t*)buf, sizeof(buf));
+		g_ui.Invalidate();
+	}
+
+	void paste_clipboard_code()
+	{
+		if (!g_code_edit) return;
+		std::string clip;
+		if (!read_clipboard_text(&clip)) return;
+		SetWindowTextW(g_code_edit, utf8_to_wide(clip).c_str());
+		SendMessageW(g_code_edit, EM_SETSEL, (WPARAM)clip.size(), (LPARAM)clip.size());
+		ytxw::crypto::SecureWipe(clip.data(), clip.size());
+		SetFocus(g_code_edit);
+		sync_code_state(true);
+	}
+
 	void start_install(HWND hwnd)
 	{
 		if (g_closing) return;
@@ -805,22 +1001,31 @@ namespace
 		g_cancel.store(false, std::memory_order_release);
 
 		wchar_t code_buf[256] = {};
-		wchar_t path_buf[MAX_PATH] = {};
 		GetWindowTextW(g_code_edit, code_buf, 256);
-		GetWindowTextW(g_path_edit, path_buf, MAX_PATH);
 		std::string code = wide_to_utf8(code_buf);
+		while (!code.empty() && (code.back() == ' ' || code.back() == '\r' || code.back() == '\n' || code.back() == '\t'))
+			code.pop_back();
+		size_t lead = 0;
+		while (lead < code.size() && (code[lead] == ' ' || code[lead] == '\r' || code[lead] == '\n' || code[lead] == '\t'))
+			++lead;
+		if (lead > 0) code.erase(0, lead);
+
 		if (!setup_code_shape(code))
 		{
 			ytxw::crypto::SecureWipe((uint8_t*)code.data(), code.size());
 			ytxw::crypto::SecureWipe((uint8_t*)code_buf, sizeof(code_buf));
 			g_running.store(false, std::memory_order_release);
-			set_status(L"Enter the 43-character setup code from the portal.");
+			installer::UiModel m = g_ui.Model();
+			m.view = installer::UiView::kIdle;
+			m.inline_hint = L"Enter the 43-character setup code from your dashboard.";
+			g_ui.SetModel(m);
+			if (g_code_edit) SetFocus(g_code_edit);
 			return;
 		}
 
 		auto* request = new InstallRequest();
 		request->setup_code = code;
-		request->rtss_dir = path_buf;
+		request->rtss_dir = g_rtss_dir;
 		ytxw::crypto::SecureWipe((uint8_t*)code.data(), code.size());
 		ytxw::crypto::SecureWipe((uint8_t*)code_buf, sizeof(code_buf));
 
@@ -829,20 +1034,36 @@ namespace
 			CloseHandle(g_worker_thread);
 			g_worker_thread = nullptr;
 		}
-		EnableWindow(g_install_button, FALSE);
-		SetWindowTextW(g_install_button, L"Working...");
-		set_status(L"Starting...");
+
+		installer::UiModel m = g_ui.Model();
+		m.view = installer::UiView::kFetch;
+		m.stages[0] = installer::StageState::kActive;
+		m.stages[1] = installer::StageState::kPending;
+		m.stages[2] = installer::StageState::kPending;
+		m.progress_target = 0.12f;
+		m.progress_display = 0.06f;
+		m.shimmer_phase = 0.0f;
+		m.cancelling = false;
+		m.inline_hint.clear();
+		m.progress_detail = L"Checking host environment...";
+		g_ui.SetModel(m);
+		sync_timer(hwnd);
+
 		g_worker_thread = CreateThread(nullptr, 0, install_worker, request, 0, nullptr);
 		if (!g_worker_thread)
 		{
 			ytxw::crypto::SecureWipe(request->setup_code.data(), request->setup_code.size());
 			delete request;
-			EnableWindow(g_install_button, TRUE);
-			SetWindowTextW(g_install_button, L"Complete Setup");
 			g_running.store(false, std::memory_order_release);
-			set_status(L"Could not start the setup thread.");
+			installer::UiModel err = g_ui.Model();
+			err.view = installer::UiView::kError;
+			err.error_stage = installer::ErrorStage::kCode;
+			err.error_title = L"Worker thread failed";
+			err.error_detail = L"Could not start the background setup thread. Click Retry Install to try again.";
+			err.can_retry = true;
+			g_ui.SetModel(err);
+			sync_timer(hwnd);
 		}
-		(void)hwnd;
 	}
 
 	void browse_rtss(HWND hwnd)
@@ -858,29 +1079,65 @@ namespace
 		if (!GetOpenFileNameW(&ofn)) return;
 		wchar_t* slash = wcsrchr(file, L'\\');
 		if (slash) *slash = 0;
-		SetWindowTextW(g_path_edit, file);
+		g_rtss_dir = file;
+		refresh_rtss_status();
 	}
 
-	void show_activation(const ActivationNotice& notice)
+	void cancel_install(HWND hwnd)
 	{
-		SetWindowTextW(g_activate_code, utf8_to_wide(notice.code).c_str());
-		EnableWindow(g_activate_code, TRUE);
-		SetWindowTextW(g_activate_open, L"Open approval page");
+		if (!g_running.load(std::memory_order_acquire)) return;
+		g_cancel.store(true, std::memory_order_release);
+		installer::UiModel m = g_ui.Model();
+		m.cancelling = true;
+		m.progress_detail = L"Cancelling...";
+		g_ui.SetModel(m);
+		sync_timer(hwnd);
+	}
+
+	void copy_activation_code()
+	{
+		if (g_activation_code.empty()) return;
+		copy_to_clipboard(g_activation_code);
+		g_ui.Model().approval_copied_until_ms = GetTickCount64() + 2000;
+		g_ui.Invalidate();
+	}
+
+	void back_to_idle(HWND hwnd)
+	{
+		installer::UiModel m = g_ui.Model();
+		m.view = installer::UiView::kIdle;
+		m.cancelling = false;
+		m.inline_hint.clear();
+		g_ui.SetModel(m);
+		sync_timer(hwnd);
+		if (g_code_edit)
+		{
+			SetFocus(g_code_edit);
+			SendMessageW(g_code_edit, EM_SETSEL, 0, -1);
+		}
+	}
+
+	void show_activation(HWND hwnd, const ActivationNotice& notice)
+	{
+		if (!g_activation_code.empty())
+			ytxw::crypto::SecureWipe(g_activation_code.data(), g_activation_code.size());
+		g_activation_code = notice.code;
+
+		if (!g_activation_url.empty())
+			ytxw::crypto::SecureWipe(g_activation_url.data(), g_activation_url.size());
+		g_activation_url = notice.url;
+
+		installer::UiModel m = g_ui.Model();
+		m.view = installer::UiView::kApprove;
+		m.approval_code = utf8_to_wide(notice.code);
+		m.approval_has_url = !notice.url.empty();
+		m.approval_start_ms = GetTickCount64();
+		m.approval_copied_until_ms = 0;
+		m.cancelling = false;
+		g_ui.SetModel(m);
+		sync_timer(hwnd);
 		if (!notice.url.empty())
-		{
-			g_activation_url = notice.url;
-			EnableWindow(g_activate_open, TRUE);
-		}
-		set_status(L"Waiting for approval...");
-		if (notice.url.empty())
-			SetWindowTextW(g_hint, L"Approve the code above, then leave this window open "
-				L"until setup finishes.");
-		else
-		{
-			SetWindowTextW(g_hint, L"Approve the code above in the page that just opened, "
-				L"then leave this window open until setup finishes.");
-			SetForegroundWindow(g_activate_open);
-		}
+			SetForegroundWindow(hwnd);
 	}
 
 	// Delete the running setup executable without spawning cmd/powershell or
@@ -947,6 +1204,66 @@ namespace
 		}
 	}
 
+	UINT query_window_dpi(HWND hwnd)
+	{
+		using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+		using GetDpiForSystemFn = UINT(WINAPI*)();
+		HMODULE user32 = GetModuleHandleW(L"user32.dll");
+		if (user32)
+		{
+			if (hwnd)
+			{
+				auto fn = reinterpret_cast<GetDpiForWindowFn>(GetProcAddress(user32, "GetDpiForWindow"));
+				if (fn)
+				{
+					const UINT d = fn(hwnd);
+					if (d >= 96) return d;
+				}
+			}
+			auto sys_fn = reinterpret_cast<GetDpiForSystemFn>(GetProcAddress(user32, "GetDpiForSystem"));
+			if (sys_fn)
+			{
+				const UINT d = sys_fn();
+				if (d >= 96) return d;
+			}
+		}
+		HDC dc = GetDC(nullptr);
+		const UINT dpi = dc ? (UINT)GetDeviceCaps(dc, LOGPIXELSX) : 96;
+		if (dc) ReleaseDC(nullptr, dc);
+		return dpi >= 96 ? dpi : 96;
+	}
+
+	void enable_dpi_awareness()
+	{
+		using SetDpiCtxFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
+		HMODULE user32 = GetModuleHandleW(L"user32.dll");
+		if (user32)
+		{
+			auto fn = reinterpret_cast<SetDpiCtxFn>(GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+			if (fn && fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+				return;
+		}
+		SetProcessDPIAware();
+	}
+
+	LRESULT CALLBACK edit_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+	{
+		if (msg == WM_KEYDOWN)
+		{
+			if (wp == VK_RETURN && g_main_wnd)
+			{
+				start_install(g_main_wnd);
+				return 0;
+			}
+			if (wp == VK_ESCAPE && g_main_wnd)
+			{
+				PostMessageW(g_main_wnd, WM_CLOSE, 0, 0);
+				return 0;
+			}
+		}
+		return CallWindowProcW(g_orig_edit_proc, hwnd, msg, wp, lp);
+	}
+
 	LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	{
 		switch (msg)
@@ -954,69 +1271,127 @@ namespace
 		case WM_CREATE:
 		{
 			g_main_wnd = hwnd;
-			CreateWindowW(L"STATIC", L"Setup Code", WS_CHILD | WS_VISIBLE,
-				24, 22, 200, 20, hwnd, nullptr, nullptr, nullptr);
-			g_code_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-				WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-				24, 44, 556, 26, hwnd, nullptr, nullptr, nullptr);
-			CreateWindowW(L"STATIC", L"Install Folder", WS_CHILD | WS_VISIBLE,
-				24, 84, 200, 20, hwnd, nullptr, nullptr, nullptr);
-			g_path_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", rtss_directory().c_str(),
-				WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-				24, 106, 464, 26, hwnd, nullptr, nullptr, nullptr);
-			CreateWindowW(L"BUTTON", L"Browse", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-				498, 105, 82, 28, hwnd, (HMENU)1001, nullptr, nullptr);
-			g_install_button = CreateWindowW(L"BUTTON", L"Complete Setup",
-				WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-				24, 152, 176, 34, hwnd, (HMENU)1002, nullptr, nullptr);
+			g_rtss_dir = rtss_directory();
 
-			// Approval panel. The code stays visible here for the whole run, so
-			// the customer never has to guess what the browser is asking about.
-			CreateWindowW(L"STATIC", L"Sign-in code", WS_CHILD | WS_VISIBLE,
-				24, 208, 200, 20, hwnd, nullptr, nullptr, nullptr);
-			g_activate_code = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-				WS_CHILD | WS_VISIBLE | ES_READONLY | ES_CENTER | ES_AUTOHSCROLL,
-				24, 230, 556, 34, hwnd, (HMENU)1003, nullptr, nullptr);
-			g_activate_open = CreateWindowW(L"BUTTON", L"Open approval page",
-				WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED,
-				24, 274, 176, 30, hwnd, (HMENU)1004, nullptr, nullptr);
-			g_hint = CreateWindowW(L"STATIC",
-				L"Setup shows the sign-in code here when your browser needs it.",
-				WS_CHILD | WS_VISIBLE | SS_LEFT,
-				24, 312, 556, 40, hwnd, nullptr, nullptr, nullptr);
-			g_status = CreateWindowW(L"STATIC",
-				L"Paste the setup code and click Complete Setup.",
-				WS_CHILD | WS_VISIBLE | SS_LEFT,
-				24, 358, 556, 110, hwnd, nullptr, nullptr, nullptr);
+			installer::UiCallbacks cb{};
+			cb.on_start = [hwnd]() { start_install(hwnd); };
+			cb.on_paste = []() { paste_clipboard_code(); };
+			cb.on_browse = [hwnd]() { browse_rtss(hwnd); };
+			cb.on_cancel = [hwnd]() { cancel_install(hwnd); };
+			cb.on_copy_code = []() { copy_activation_code(); };
+			cb.on_open_approval = []() { open_browser(g_activation_url); };
+			cb.on_retry = [hwnd]() { start_install(hwnd); };
+			cb.on_back_to_idle = [hwnd]() { back_to_idle(hwnd); };
+			cb.on_close = [hwnd]() { PostMessageW(hwnd, WM_CLOSE, 0, 0); };
+			cb.on_minimize = [hwnd]() { ShowWindow(hwnd, SW_MINIMIZE); };
 
-			g_code_font = CreateFontW(-22, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-				DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-				CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
-			if (g_code_font)
+			g_ui.SetDpi(query_window_dpi(hwnd));
+			g_ui.Initialize(hwnd, std::move(cb));
+
+			g_code_edit = CreateWindowExW(0, L"EDIT", L"",
+				WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+				0, 0, 100, 20, hwnd, (HMENU)(UINT_PTR)kEditControlId, nullptr, nullptr);
+			if (g_code_edit)
 			{
-				SendMessageW(g_activate_code, WM_SETFONT, (WPARAM)g_code_font, TRUE);
-				SendMessageW(g_code_edit, WM_SETFONT, (WPARAM)g_code_font, TRUE);
+				SendMessageW(g_code_edit, EM_SETLIMITTEXT, 128, 0);
+				g_orig_edit_proc = reinterpret_cast<WNDPROC>(
+					SetWindowLongPtrW(g_code_edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(edit_subclass_proc)));
+				g_ui.AttachCodeEdit(g_code_edit);
 			}
 
-			prefill_from_clipboard(g_code_edit);
-			if (GetFileAttributesW((rtss_directory() + L"\\RTSS.exe").c_str()) == INVALID_FILE_ATTRIBUTES)
-				set_status(L"Paste the setup code and click Complete Setup. RivaTuner Statistics Server will be installed automatically.");
+			installer::UiModel m{};
+			m.view = installer::UiView::kIdle;
+			m.elevated = is_elevated();
+			m.version = utf8_to_wide(installer::kInstallerVersion);
+			m.rtss_dir = g_rtss_dir;
+			m.rtss_detected = GetFileAttributesW((g_rtss_dir + L"\\RTSS.exe").c_str()) != INVALID_FILE_ATTRIBUTES;
+			g_ui.SetModel(m);
+
+			const bool prefilled = prefill_from_clipboard(g_code_edit);
+			sync_code_state(prefilled);
+			if (g_code_edit) SetFocus(g_code_edit);
 			return 0;
 		}
-		case WM_CTLCOLORSTATIC:
+		case WM_ERASEBKGND:
+			return 1;
+		case WM_PAINT:
+			g_ui.Paint();
+			return 0;
+		case WM_SIZE:
+			g_ui.UpdateLayout();
+			g_ui.Invalidate();
+			return 0;
+		case WM_DPICHANGED:
 		{
-			HDC dc = (HDC)wp;
-			SetTextColor(dc, RGB(228, 228, 234));
-			SetBkColor(dc, RGB(24, 24, 28));
-			return (LRESULT)g_background;
+			const UINT new_dpi = HIWORD(wp);
+			const RECT* suggested = reinterpret_cast<const RECT*>(lp);
+			g_ui.SetDpi(new_dpi);
+			if (suggested)
+			{
+				SetWindowPos(hwnd, nullptr,
+					suggested->left, suggested->top,
+					suggested->right - suggested->left,
+					suggested->bottom - suggested->top,
+					SWP_NOZORDER | SWP_NOACTIVATE);
+			}
+			return 0;
 		}
+		case WM_NCHITTEST:
+			return g_ui.HandleNcHitTest({ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) });
+		case WM_MOUSEMOVE:
+			g_ui.HandleMouseMove({ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) });
+			return 0;
+		case WM_MOUSELEAVE:
+			g_ui.HandleMouseLeave();
+			return 0;
+		case WM_LBUTTONDOWN:
+			g_ui.HandleLButtonDown({ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) });
+			return 0;
+		case WM_LBUTTONUP:
+			g_ui.HandleLButtonUp({ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) });
+			return 0;
+		case WM_SETCURSOR:
+			if (g_ui.HandleSetCursor(hwnd, LOWORD(lp)))
+				return TRUE;
+			break;
+		case WM_KEYDOWN:
+			if (g_ui.HandleKeyDown(wp))
+				return 0;
+			break;
+		case WM_TIMER:
+			if (wp == kAnimTimerId)
+			{
+				g_ui.Tick();
+				return 0;
+			}
+			break;
 		case WM_CTLCOLOREDIT:
 		{
 			HDC dc = (HDC)wp;
-			SetTextColor(dc, RGB(240, 240, 244));
-			SetBkColor(dc, RGB(38, 38, 44));
-			return (LRESULT)g_field;
+			SetTextColor(dc, RGB(249, 250, 251));
+			SetBkColor(dc, RGB(5, 6, 8));
+			return (LRESULT)g_ui.EditBrush();
 		}
+		case WM_COMMAND:
+			if (LOWORD(wp) == kEditControlId)
+			{
+				const UINT code = HIWORD(wp);
+				if (code == EN_CHANGE)
+				{
+					sync_code_state(false);
+				}
+				else if (code == EN_SETFOCUS)
+				{
+					g_ui.Model().code_focused = true;
+					g_ui.Invalidate();
+				}
+				else if (code == EN_KILLFOCUS)
+				{
+					g_ui.Model().code_focused = false;
+					g_ui.Invalidate();
+				}
+			}
+			return 0;
 		case WM_SET_STATUS:
 		{
 			auto* text = (std::wstring*)lp;
@@ -1027,12 +1402,36 @@ namespace
 			}
 			return 0;
 		}
+		case WM_SET_STAGE:
+		{
+			auto* update = (StageUpdate*)lp;
+			if (update)
+			{
+				installer::UiModel m = g_ui.Model();
+				const bool switched = (m.view != update->view);
+				m.view = update->view;
+				m.stages[0] = update->stages[0];
+				m.stages[1] = update->stages[1];
+				m.stages[2] = update->stages[2];
+				m.progress_target = update->progress;
+				if (switched)
+				{
+					m.progress_display = update->progress * 0.4f;
+					m.shimmer_phase = 0.0f;
+				}
+				m.progress_detail = update->detail;
+				g_ui.SetModel(m);
+				sync_timer(hwnd);
+				delete update;
+			}
+			return 0;
+		}
 		case WM_SET_ACTIVATION:
 		{
 			auto* notice = (ActivationNotice*)lp;
 			if (notice)
 			{
-				show_activation(*notice);
+				show_activation(hwnd, *notice);
 				delete notice;
 			}
 			return 0;
@@ -1044,29 +1443,42 @@ namespace
 			{
 				if (!g_closing)
 				{
-					if (g_install_button)
-					{
-						EnableWindow(g_install_button, TRUE);
-						SetWindowTextW(g_install_button, L"Complete Setup");
-					}
-					SetWindowTextW(g_status, outcome->message.c_str());
 					if (outcome->ok)
 					{
-						// The code is spent; stop showing it.
-						SetWindowTextW(g_activate_code, L"");
-						EnableWindow(g_activate_code, FALSE);
-						EnableWindow(g_activate_open, FALSE);
 						if (!g_activation_url.empty())
 						{
 							ytxw::crypto::SecureWipe(g_activation_url.data(), g_activation_url.size());
 							g_activation_url.clear();
 						}
-						SetWindowTextW(g_hint, L"You can close this window.");
-					}
-					MessageBoxW(hwnd, outcome->message.c_str(), L"Setup",
-						MB_OK | (outcome->ok ? MB_ICONINFORMATION : MB_ICONWARNING));
-					if (outcome->ok)
+						if (!g_activation_code.empty())
+						{
+							ytxw::crypto::SecureWipe(g_activation_code.data(), g_activation_code.size());
+							g_activation_code.clear();
+						}
 						g_setup_succeeded = true;
+
+						installer::UiModel m = g_ui.Model();
+						m.view = installer::UiView::kDone;
+						m.rtss_started = outcome->rtss_started;
+						m.done_note = outcome->note;
+						m.approval_code.clear();
+						m.approval_has_url = false;
+						g_ui.SetModel(m);
+						sync_timer(hwnd);
+					}
+					else
+					{
+						installer::UiModel m = g_ui.Model();
+						m.view = installer::UiView::kError;
+						m.cancelling = false;
+						m.error_stage = outcome->error_stage;
+						m.error_title = outcome->title;
+						m.error_detail = outcome->message;
+						m.token_cached = outcome->token_cached;
+						m.can_retry = outcome->can_retry;
+						g_ui.SetModel(m);
+						sync_timer(hwnd);
+					}
 				}
 				delete outcome;
 			}
@@ -1074,23 +1486,21 @@ namespace
 				DestroyWindow(hwnd);
 			return 0;
 		}
-		case WM_COMMAND:
-			if (LOWORD(wp) == 1001) browse_rtss(hwnd);
-			else if (LOWORD(wp) == 1002) start_install(hwnd);
-			else if (LOWORD(wp) == 1004) open_browser(g_activation_url);
-			return 0;
 		case WM_CLOSE:
 			if (g_running.load(std::memory_order_acquire))
 			{
 				g_closing = true;
 				g_cancel.store(true, std::memory_order_release);
-				if (g_install_button) EnableWindow(g_install_button, FALSE);
-				set_status(L"Cancelling...");
+				installer::UiModel m = g_ui.Model();
+				m.cancelling = true;
+				m.progress_detail = L"Cancelling...";
+				g_ui.SetModel(m);
 				return 0;
 			}
 			DestroyWindow(hwnd);
 			return 0;
 		case WM_DESTROY:
+			KillTimer(hwnd, kAnimTimerId);
 			g_main_wnd = nullptr;
 			if (g_worker_thread)
 			{
@@ -1104,12 +1514,18 @@ namespace
 				ytxw::crypto::SecureWipe(g_activation_url.data(), g_activation_url.size());
 				g_activation_url.clear();
 			}
+			if (!g_activation_code.empty())
+			{
+				ytxw::crypto::SecureWipe(g_activation_code.data(), g_activation_code.size());
+				g_activation_code.clear();
+			}
 			if (!g_cached_bootstrap_token.empty())
 			{
 				ytxw::crypto::SecureWipe(g_cached_bootstrap_token.data(), g_cached_bootstrap_token.size());
 				g_cached_bootstrap_token.clear();
 			}
 			ytxw::crypto::SecureWipe(g_cached_code_hash, sizeof(g_cached_code_hash));
+			g_ui.Shutdown();
 			if (g_setup_succeeded)
 				schedule_self_delete();
 			PostQuitMessage(0);
@@ -1121,22 +1537,27 @@ namespace
 
 int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
 {
-	g_background = CreateSolidBrush(RGB(24, 24, 28));
-	g_field = CreateSolidBrush(RGB(38, 38, 44));
+	enable_dpi_awareness();
 
 	WNDCLASSEXW wc = {};
 	wc.cbSize = sizeof(wc);
 	wc.lpfnWndProc = window_proc;
 	wc.hInstance = instance;
 	wc.hCursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
-	wc.hbrBackground = g_background;
 	wc.lpszClassName = L"UtilitySetupWnd";
 	RegisterClassExW(&wc);
 
+	const UINT dpi = query_window_dpi(nullptr);
+	const int w = (int)std::lround(installer::SetupUi::kLogicalWidth * dpi / 96.0f);
+	const int h = (int)std::lround(installer::SetupUi::kLogicalHeight * dpi / 96.0f);
+	RECT work{};
+	SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+	const int x = work.left + ((work.right - work.left) - w) / 2;
+	const int y = work.top + ((work.bottom - work.top) - h) / 2;
+
 	HWND hwnd = CreateWindowExW(0, L"UtilitySetupWnd", L"Utility Setup",
-		WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-		CW_USEDEFAULT, CW_USEDEFAULT, kWindowWidth, kWindowHeight,
-		nullptr, nullptr, instance, nullptr);
+		WS_POPUP | WS_CLIPCHILDREN | WS_MINIMIZEBOX | WS_SYSMENU,
+		x, y, w, h, nullptr, nullptr, instance, nullptr);
 
 	MSG msg = {};
 	if (hwnd)
@@ -1149,9 +1570,5 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int)
 			DispatchMessageW(&msg);
 		}
 	}
-
-	if (g_code_font) DeleteObject(g_code_font);
-	if (g_background) DeleteObject(g_background);
-	if (g_field) DeleteObject(g_field);
 	return 0;
 }

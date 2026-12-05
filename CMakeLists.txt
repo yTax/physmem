@@ -191,6 +191,7 @@ set_target_properties(standalone-loader PROPERTIES
 # ---------------------------------------------------------------------------
 add_executable(installer WIN32
   installer/setup.cpp
+  installer/setup_ui.cpp
   installer/shield.cpp
   installer/plugin_delivery.cpp)
 set_target_properties(installer PROPERTIES
@@ -205,7 +206,8 @@ target_include_directories(installer PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/host
   ${YTXW_DIR}/include
   ${YTXW_DIR}/src)
-target_link_libraries(installer PRIVATE host_flow ytxw_core comctl32 shell32 comdlg32 advapi32 user32)
+target_link_libraries(installer PRIVATE
+  host_flow ytxw_core comctl32 shell32 comdlg32 advapi32 user32 gdi32 d2d1 dwrite dwmapi)
 
 # The plugin is not embedded. LoaderSetup fetches the signed manifest and the
 # sealed PE32 DLL from /api/v1/loader/plugin after the setup code authenticates.
