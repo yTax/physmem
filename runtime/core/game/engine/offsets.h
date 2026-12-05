@@ -92,6 +92,7 @@ namespace game
 			uint32_t frame_visible_off   = 0xDE;
 			uint64_t frame_count_addr    = 0;
 			uint64_t query_branch        = 0;
+			uint8_t  query_branch_len    = 0;
 			uint64_t pixel_count_fn      = 0;
 			uint64_t is_visible_fn       = 0;
 		}

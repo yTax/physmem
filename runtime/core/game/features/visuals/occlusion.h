@@ -40,7 +40,8 @@ namespace features::visuals::occlusion
 	inline std::mutex                     mtx;
 	inline inject::trampoline::hook_state hook_pixels {};
 	inline inject::trampoline::hook_state hook_visible {};
-	inline uint8_t                        branch_saved[2] = {};
+	inline uint8_t                        branch_saved[6] = {};
+	inline uint8_t                        branch_len = 0;
 	inline bool                           branch_ours = false;
 	inline bool                           armed       = false;
 	inline uint64_t                       verify_ms   = 0;
@@ -56,16 +57,49 @@ namespace features::visuals::occlusion
 		const uint64_t at = game::offsets::is_vis::query_branch;
 		if (!at) return false;
 
-		uint8_t cur[2] = {};
+		uint8_t cur[6] = {};
 		if (!memory::patch::safe_read(at, cur, sizeof(cur))) return false;
-		if (cur[0] == 0x90 && cur[1] == 0x90) return true;
-		if (cur[0] != 0x74) return false;
 
-		static constexpr uint8_t NOPS[2] = { 0x90, 0x90 };
-		if (!memory::patch::write_raw(at, NOPS, sizeof(NOPS))) return false;
+		uint8_t len = game::offsets::is_vis::query_branch_len;
+		if (len != 2 && len != 6)
+		{
+			if (cur[0] == 0x74 || cur[0] == 0x75) len = 2;
+			else if (cur[0] == 0x0F && (cur[1] == 0x84 || cur[1] == 0x85)) len = 6;
+			else return false;
+		}
 
-		memcpy(branch_saved, cur, sizeof(cur));
+		bool already = true;
+		for (uint8_t i = 0; i < len; ++i)
+		{
+			if (cur[i] != 0x90)
+			{
+				already = false;
+				break;
+			}
+		}
+		if (already)
+		{
+			branch_len = len;
+			return true;
+		}
+
+		if (len == 2)
+		{
+			if (cur[0] != 0x74) return false;
+			static constexpr uint8_t NOPS[2] = { 0x90, 0x90 };
+			if (!memory::patch::write_raw(at, NOPS, sizeof(NOPS))) return false;
+		}
+		else
+		{
+			if (cur[0] != 0x0F || cur[1] != 0x84) return false;
+			static constexpr uint8_t NOPS[6] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+			if (!memory::patch::write_raw(at, NOPS, sizeof(NOPS))) return false;
+		}
+
+		memcpy(branch_saved, cur, len);
+		branch_len = len;
 		branch_ours = true;
+		DEV_LOG("occlusion: branch patched len=%u", (unsigned)len);
 		return true;
 	}
 
@@ -77,11 +111,14 @@ namespace features::visuals::occlusion
 		const uint64_t at = game::offsets::is_vis::query_branch;
 		if (!at) return;
 
-		uint8_t cur[2] = {};
-		if (!memory::patch::safe_read(at, cur, sizeof(cur))) return;
-		if (cur[0] != 0x90 || cur[1] != 0x90) return;
+		const uint8_t len = branch_len ? branch_len : 2;
+		uint8_t cur[6] = {};
+		if (!memory::patch::safe_read(at, cur, len)) return;
+		for (uint8_t i = 0; i < len; ++i)
+			if (cur[i] != 0x90) return;
 
-		memory::patch::write_raw(at, branch_saved, sizeof(branch_saved));
+		memory::patch::write_raw(at, branch_saved, len);
+		branch_len = 0;
 	}
 
 	inline auto prepare(uint64_t fn, const uint8_t* clean, size_t length) -> bool
@@ -165,6 +202,7 @@ namespace features::visuals::occlusion
 		hook_pixels  = {};
 		hook_visible = {};
 		branch_ours  = false;
+		branch_len   = 0;
 		armed        = false;
 		verify_ms    = 0;
 		pending.clear();
@@ -187,8 +225,11 @@ namespace features::visuals::occlusion
 
 		namespace iv = game::offsets::is_vis;
 
-		install(hook_pixels,  iv::pixel_count_fn, PIXELS_PROLOGUE,  PIXELS_PATCH,  PIXELS_TAIL,  sizeof(PIXELS_TAIL));
-		install(hook_visible, iv::is_visible_fn,  VISIBLE_PROLOGUE, VISIBLE_PATCH, VISIBLE_TAIL, sizeof(VISIBLE_TAIL));
-		patch_branch();
+		const bool pixels  = install(hook_pixels,  iv::pixel_count_fn, PIXELS_PROLOGUE,  PIXELS_PATCH,  PIXELS_TAIL,  sizeof(PIXELS_TAIL));
+		const bool visible = install(hook_visible, iv::is_visible_fn,  VISIBLE_PROLOGUE, VISIBLE_PATCH, VISIBLE_TAIL, sizeof(VISIBLE_TAIL));
+		const bool branch  = patch_branch();
+		if (!pixels || !visible || !branch)
+			DEV_LOG("occlusion: hook states pixels=%d visible=%d branch=%d len=%u",
+				(int)pixels, (int)visible, (int)branch, (unsigned)iv::query_branch_len);
 	}
 }

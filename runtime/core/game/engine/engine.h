@@ -96,7 +96,14 @@ namespace engine
 			game::offsets::camera           = game::c_camera::find();
 #endif
 
+			// The entry-base helper is a tail-call (E9) on older builds and a
+			// normal call (E8) on b3889+. Both resolve to the same array base;
+			// pixel_count() adds the 0x78 field offset itself.
 			if (uint64_t occluded_queries = memory::impl::pattern_scan(xor_a("8D 41 FF 48 63 C8 48 8D 05 ? ? ? ? 48 C1 E1 07 48 03 C8 E9"), 0))
+			{
+				game::offsets::occluded_queries_array = memory::resolve_rip(occluded_queries + 6);
+			}
+			else if (uint64_t occluded_queries = memory::impl::pattern_scan(xor_a("8D 41 FF 48 63 C8 48 8D 05 ? ? ? ? 48 C1 E1 07 48 03 C8 E8"), 0))
 			{
 				game::offsets::occluded_queries_array = memory::resolve_rip(occluded_queries + 6);
 			}
@@ -109,13 +116,29 @@ namespace engine
 				DEV_LOG("fetch_offsets: occluded queries pattern missed");
 			}
 
-			if (uint64_t occ_check = memory::impl::pattern_scan(xor_a("8B 87 ? ? ? ? C1 E8 1D A8 01 ? ? 44 0F B6 76"), 0))
+			const auto set_query_branch = [](uint64_t occ_check, uint8_t branch_len)
 			{
 				uint32_t off = memory::read<uint32_t>(occ_check + 2);
 				if (off > 0 && off < 0x2000)
 					game::offsets::is_vis::ped_flags_off = off;
 
-				game::offsets::is_vis::query_branch = occ_check + 11;
+				game::offsets::is_vis::query_branch     = occ_check + 11;
+				game::offsets::is_vis::query_branch_len = branch_len;
+			};
+
+			// Older builds use a short JE; b3889 emits a near JE and adds a
+			// few bytes before the query-id load. Match both shapes.
+			if (uint64_t occ_check = memory::impl::pattern_scan(xor_a("8B 87 ? ? ? ? C1 E8 1D A8 01 ? ? 44 0F B6 76"), 0))
+			{
+				set_query_branch(occ_check, 2);
+			}
+			else if (uint64_t occ_check = memory::impl::pattern_scan(xor_a("8B 87 C0 00 00 00 C1 E8 1D A8 01 0F 84 ? ? ? ? 44 0F B6 76 2B"), 0))
+			{
+				set_query_branch(occ_check, 6);
+			}
+			else
+			{
+				DEV_LOG("fetch_offsets: occlusion branch pattern missed");
 			}
 
 			auto resolve_occluded_from_call = [](uint64_t call_site) -> uint64_t
@@ -208,7 +231,13 @@ namespace engine
 				}
 
 				if (!game::offsets::occluded_queries_array)
-					game::offsets::occluded_queries_array = resolve_occluded_from_call(a + 18);
+				{
+					// This call lands on the dword getter, whose LEA points at
+					// the pixel-count field (entry base + 0x78).
+					const uint64_t field = resolve_occluded_from_call(a + 18);
+					if (field > 0x78)
+						game::offsets::occluded_queries_array = field - 0x78;
+				}
 			}
 
 			if (uint64_t a = memory::impl::pattern_scan(xor_a("74 27 0F B6 48 2B 85 C9 74 1F E8 ? ? ? ? 83 F8 FF 74 15 80 A3 ? ? 00 00 FE 83 F8 64"), 0))
@@ -217,7 +246,11 @@ namespace engine
 				game::offsets::is_vis::is_visible_fn = a - BODY;
 
 				if (!game::offsets::occluded_queries_array)
-					game::offsets::occluded_queries_array = resolve_occluded_from_call(a + 10);
+				{
+					const uint64_t field = resolve_occluded_from_call(a + 10);
+					if (field > 0x78)
+						game::offsets::occluded_queries_array = field - 0x78;
+				}
 			}
 
 			{
