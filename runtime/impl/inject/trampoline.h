@@ -120,18 +120,20 @@ namespace inject
 
 			bool ok = false;
 			{
-				std::lock_guard g(memory::patch_lock());
+				memory::patch_guard guard;
 				DWORD old_protect = 0;
 				if (!shellcode::protect_remote(target, patch_size,
-						PAGE_READWRITE, old_protect))
+						PAGE_EXECUTE_READWRITE, old_protect))
 					return false;
 
 				ok = shellcode::write_bytes(target, full_patch.data(),
 					patch_size);
 
 				DWORD restored = 0;
-				shellcode::protect_remote(target, patch_size,
-					memory::executable_protection(old_protect), restored);
+				if (!shellcode::protect_remote(target, patch_size,
+						memory::executable_protection(old_protect), restored))
+					shellcode::protect_remote(target, patch_size,
+						PAGE_EXECUTE_READ, restored);
 			}
 
 			if (!ok)
@@ -152,18 +154,20 @@ namespace inject
 
 			bool ok = false;
 			{
-				std::lock_guard g(memory::patch_lock());
+				memory::patch_guard guard;
 				DWORD old_protect = 0;
 				if (!shellcode::protect_remote(state.target,
-						state.patch_size, PAGE_READWRITE, old_protect))
+						state.patch_size, PAGE_EXECUTE_READWRITE, old_protect))
 					return false;
 
 				ok = shellcode::write_bytes(state.target, state.saved_bytes,
 					state.patch_size);
 
 				DWORD restored = 0;
-				shellcode::protect_remote(state.target, state.patch_size,
-					memory::executable_protection(old_protect), restored);
+				if (!shellcode::protect_remote(state.target, state.patch_size,
+						memory::executable_protection(old_protect), restored))
+					shellcode::protect_remote(state.target, state.patch_size,
+						PAGE_EXECUTE_READ, restored);
 			}
 
 			if (ok)

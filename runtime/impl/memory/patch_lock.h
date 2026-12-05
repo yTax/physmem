@@ -2,19 +2,22 @@
 
 #include <windows.h>
 
-#include <mutex>
-
 namespace memory
 {
-	// Serializes every remote game-code patch window. Features used to keep
-	// separate locks, so two hooks on the same page could capture each other's
-	// temporary PAGE_READWRITE as the "old" protection and restore it after the
-	// write, leaving the page non-executable.
-	inline auto patch_lock() -> std::mutex&
+	// One process-wide lock for every remote game-code patch window. A plain
+	// SRWLOCK avoids the CRT static-initialization guard because the runtime is
+	// built with /Zc:threadSafeInit- and registers no atexit destructor.
+	inline SRWLOCK g_patch_lock{};
+
+	class patch_guard
 	{
-		static std::mutex lock;
-		return lock;
-	}
+	public:
+		patch_guard() { AcquireSRWLockExclusive(&g_patch_lock); }
+		~patch_guard() { ReleaseSRWLockExclusive(&g_patch_lock); }
+
+		patch_guard(const patch_guard&) = delete;
+		patch_guard& operator=(const patch_guard&) = delete;
+	};
 
 	// A patch target is verified executable before the write, so the restore
 	// must stay executable even if the captured protection was a transient RW.

@@ -48,16 +48,25 @@ namespace memory
 		{
 			if (!bytes || !length) return false;
 
-			std::lock_guard g(patch_lock());
+			patch_guard guard;
 			if (!is_valid_code(addr, length)) return false;
 
+			// Keep execute permission across the write: a live game thread may
+			// fetch this page while the bytes are being replaced. The page is
+			// restored to RX immediately afterwards, so no RWX stays at rest.
 			uint32_t old_protect = 0;
 			if (!ytxw::wow64::protect(def::process_handle, addr, length,
-					PAGE_READWRITE, &old_protect))
+					PAGE_EXECUTE_READWRITE, &old_protect))
 				return false;
 
 			bool ok = ytxw::wow64::write(def::process_handle, addr, bytes,
 				length, nullptr);
+
+			const uint32_t restore = executable_protection(old_protect);
+			if (!ytxw::wow64::protect(def::process_handle, addr, length,
+					restore, nullptr))
+				ytxw::wow64::protect(def::process_handle, addr, length,
+					PAGE_EXECUTE_READ, nullptr);
 
 			if (ok)
 			{
@@ -65,9 +74,6 @@ namespace memory
 				if (!safe_read(addr, check, length)) ok = false;
 				else if (memcmp(check, bytes, length) != 0) ok = false;
 			}
-
-			ytxw::wow64::protect(def::process_handle, addr, length,
-				executable_protection(old_protect), nullptr);
 			return ok;
 		}
 
