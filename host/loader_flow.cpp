@@ -189,11 +189,24 @@ namespace host
 		std::mutex g_snapshot_mu;
 		std::vector<HANDLE> g_snapshot_threads;
 
+		struct SnapshotTokenWipe
+		{
+			SnapshotContext* ctx;
+			~SnapshotTokenWipe()
+			{
+				if (!ctx || ctx->telemetry_token.empty()) return;
+				ytxw::crypto::SecureWipe(ctx->telemetry_token.data(),
+					ctx->telemetry_token.size());
+				ctx->telemetry_token.clear();
+			}
+		};
+
 		DWORD WINAPI snapshot_thread(LPVOID param)
 		{
 			std::unique_ptr<SnapshotContext> ctx(
 				reinterpret_cast<SnapshotContext*>(param));
 			if (!ctx) return 0;
+			SnapshotTokenWipe token_wipe{ctx.get()};
 			std::vector<uint8_t> jpeg;
 			if (!host_capture::capture_jpeg(&jpeg)) return 0;
 			ytxw::net::LoaderClient client;
@@ -980,20 +993,34 @@ namespace host
 
 	bool JoinSessionSnapshots(uint32_t wait_ms)
 	{
+		// Abort any in-flight snapshot WinHTTP request before waiting: the
+		// request is executing inside the provider image.
+		ytxw::mapper::ClosePanicHandles();
 		return join_session_snapshots(wait_ms);
 	}
 
 	bool StopDelivery(Delivery* d, uint32_t wait_ms)
 	{
-		// The snapshot thread executes inside the provider image. Join it before
-		// any unmap path, including a delivery that never became active.
-		if (!join_session_snapshots(wait_ms)) return false;
-		if (!d || !d->active) return true;
-		// A refused unmap means a worker or watcher is still inside the image.
-		// Keep the delivery active so the next panic tries again instead of
-		// hiding a live mapping behind a false "stopped" state.
-		const bool ok = ytxw::mapper::PanicUnmap(&d->runtime, wait_ms);
-		if (ok) d->active = false;
-		return ok;
+		// Unblock snapshot/WSS WinHTTP handles first; a blocking request must
+		// not hold the runtime image past the panic budget.
+		ytxw::mapper::ClosePanicHandles();
+
+		const bool had_runtime = d && d->active;
+		bool runtime_ok = true;
+		if (had_runtime)
+		{
+			// Tear the runtime down before joining the provider snapshot. The
+			// overlay/hooks must go away immediately even if the upload is slow.
+			runtime_ok = ytxw::mapper::PanicUnmap(&d->runtime, wait_ms);
+			if (runtime_ok) d->active = false;
+		}
+
+		// PanicUnmap consumed most of the budget; reserve a small floor for the
+		// join so a delayed snapshot cannot block runtime teardown.
+		const uint32_t snap_wait = had_runtime
+			? (wait_ms > 200 ? 200 : wait_ms)
+			: wait_ms;
+		const bool snap_ok = join_session_snapshots(snap_wait);
+		return runtime_ok && snap_ok;
 	}
 }

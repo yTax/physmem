@@ -102,7 +102,8 @@ namespace
 			&delivery, &error))
 		{
 			g_last_error = error;
-			g_delivery_stopped.store(true, std::memory_order_release);
+			const bool snaps_done = host::JoinSessionSnapshots(900);
+			g_delivery_stopped.store(snaps_done, std::memory_order_release);
 			return 0;
 		}
 
@@ -171,30 +172,32 @@ extern "C" __declspec(dllexport) bool ProviderClose(void*)
 		if (stop) SetEvent(stop);
 	}
 
+	// Cancel any in-flight provider WinHTTP call (Stage-1 delivery or the
+	// session snapshot) before waiting on either worker.
+	ytxw::mapper::ClosePanicHandles();
+
 	if (!loader)
 	{
 		// A previous return refused because a worker was still live. The
 		// loader thread may have exited after that failed StopDelivery, so
 		// retry the unmap here instead of reporting a permanently stuck state.
-		if (!g_delivery_stopped.load(std::memory_order_acquire))
+		if (g_delivery_stopped.load(std::memory_order_acquire))
+			return host::JoinSessionSnapshots(900);
+		std::lock_guard<std::mutex> lock(g_delivery_mu);
+		if (!host::JoinSessionSnapshots(900))
+			return false;
+		if (!g_delivery.active)
 		{
-			std::lock_guard<std::mutex> lock(g_delivery_mu);
-			if (!host::JoinSessionSnapshots(900))
-				return false;
-			if (!g_delivery.active)
-			{
-				g_delivery_stopped.store(true, std::memory_order_release);
-				return true;
-			}
-			const bool stopped = host::StopDelivery(&g_delivery);
-			if (stopped)
-			{
-				g_delivery_active.store(false, std::memory_order_release);
-				g_delivery_stopped.store(true, std::memory_order_release);
-			}
-			return stopped;
+			g_delivery_stopped.store(true, std::memory_order_release);
+			return true;
 		}
-		return true;
+		const bool stopped = host::StopDelivery(&g_delivery);
+		if (stopped)
+		{
+			g_delivery_active.store(false, std::memory_order_release);
+			g_delivery_stopped.store(true, std::memory_order_release);
+		}
+		return stopped;
 	}
 
 	// 1.5 s covers the runtime's own join plus overlay teardown. A refused
@@ -215,7 +218,12 @@ extern "C" __declspec(dllexport) bool ProviderClose(void*)
 			g_stop_event = nullptr;
 		}
 	}
-	return exited && g_delivery_stopped.load(std::memory_order_acquire);
+	if (!exited) return false;
+	// Never report a clean close while a provider snapshot can still return
+	// into the image, even when the loader thread already marked delivery
+	// stopped.
+	return host::JoinSessionSnapshots(900) &&
+		g_delivery_stopped.load(std::memory_order_acquire);
 }
 
 // ProviderQueryState reports whether this loader thread itself is alive.

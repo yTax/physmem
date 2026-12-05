@@ -133,6 +133,7 @@ namespace
 			&notify, &delivery, &error))
 		{
 			post_status("Loader failed: " + error);
+			host::JoinSessionSnapshots(900);
 			return 0;
 		}
 		{
