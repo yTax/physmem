@@ -8,7 +8,6 @@ namespace features::legit::silent_aim::aim_spoof
 	constexpr uint64_t HAS_ENTITY_CLEAR_LOS_TO_ENTITY_2  = 0x394BDE2A7BBA031E;
 	constexpr uint64_t GET_SCREEN_COORD_FROM_WORLD_COORD = 0x34E82F05DF2974F5;
 
-	constexpr uint64_t NET_PUSH_MS = 250;
 	constexpr uint64_t RESOLVE_MS  = 1000;
 
 	enum slot_idx : size_t { SLOT_FREE_AIMING, SLOT_BULLET, SLOT_LOS, SLOT_LOS_2, SLOT_SCREEN, SLOT_COUNT };
@@ -29,14 +28,11 @@ namespace features::legit::silent_aim::aim_spoof
 		{ GET_SCREEN_COORD_FROM_WORLD_COORD, true,  0, false },
 	};
 
-	inline std::mutex        mtx;
-	inline uint64_t          cur_local  = 0;
-	inline uint64_t          cur_target = 0;
-	inline uint64_t          net_target = 0;
-	inline uint64_t          net_ms     = 0;
-	inline uint64_t          resolve_ms = 0;
-	inline bool              written    = false;
-	inline std::atomic<bool> net_busy { false };
+	inline std::mutex mtx;
+	inline uint64_t   cur_local  = 0;
+	inline uint64_t   cur_target = 0;
+	inline uint64_t   resolve_ms = 0;
+	inline bool       written    = false;
 
 	inline auto scratch(size_t i) -> uint64_t
 	{
@@ -100,34 +96,10 @@ namespace features::legit::silent_aim::aim_spoof
 		if (memory::read<uint64_t>(addr) != target) memory::write<uint64_t>(addr, target);
 	}
 
-	inline auto net_push(uint64_t local, uint64_t target) -> void
-	{
-		const uint32_t tci_off = game::offsets::aim_state::tci_off;
-		const uint64_t fn      = target ? game::offsets::funcs::tci_set_aim_target : game::offsets::funcs::tci_clear;
-		if (!fn || !tci_off) return;
-		const uint64_t nob = memory::read<uint64_t>(local + game::offsets::is_vis::netobj_ptr);
-		if (!game::is_valid_ptr(nob)) return;
-		const uint64_t tci = nob + tci_off;
-
-		if (invoker::natives::queue_addr)
-		{
-			if (net_busy.exchange(true)) return;
-			std::thread([=]
-			{
-				if (target) invoker::natives::call_raw(fn, tci, local, target);
-				else        invoker::natives::call_raw(fn, tci);
-				if (!memory::read<uint8_t>(invoker::natives::queue_addr + invoker::natives::Q_DONE))
-				{
-					if (target) async_invoker::fire(fn, tci, local, target);
-					else        async_invoker::fire(fn, tci);
-				}
-				net_busy.store(false);
-			}).detach();
-			return;
-		}
-		if (target) async_invoker::fire(fn, tci, local, target);
-		else        async_invoker::fire(fn, tci);
-	}
+	// The internal TCI aim-target setter/clearer is guarded by adhesive. Calling
+	// it through the invoker from our own thread trips its early-exit trap at
+	// GTAProcess+0x101C/+0x1028. Keep the aim spoof local; the direct
+	// CPlayerInfo write above and the bullet-bending hook do not need it.
 
 	inline auto install() -> bool
 	{
@@ -136,28 +108,18 @@ namespace features::legit::silent_aim::aim_spoof
 		return invoker::natives::queue_addr != 0;
 	}
 
-	inline auto set_target(uint64_t local, uint64_t target, uint64_t now) -> void
+	inline auto set_target(uint64_t local, uint64_t target) -> void
 	{
 		std::lock_guard g(mtx);
 		if (!local || !target) return;
-		resolve(now);
+		resolve((uint64_t)GetTickCount64());
 		if (written && cur_local && cur_local != local)
-		{
 			write_target(cur_local, 0);
-			if (net_target) net_push(cur_local, 0);
-			net_target = 0;
-		}
 		cur_local  = local;
 		cur_target = target;
 		write_target(local, target);
 		written = true;
 		set_live_patches(true);
-		if (target != net_target || now - net_ms >= NET_PUSH_MS)
-		{
-			net_target = target;
-			net_ms     = now;
-			net_push(local, target);
-		}
 	}
 
 	inline auto set_free_aiming(bool on) -> void
@@ -173,11 +135,9 @@ namespace features::legit::silent_aim::aim_spoof
 		set_patch(slots[SLOT_FREE_AIMING], false);
 		if (cur_local)
 		{
-			if (written)    write_target(cur_local, 0);
-			if (net_target) net_push(cur_local, 0);
+			if (written) write_target(cur_local, 0);
 		}
 		written    = false;
-		net_target = 0;
 		cur_target = 0;
 	}
 
@@ -188,8 +148,7 @@ namespace features::legit::silent_aim::aim_spoof
 	{
 		std::lock_guard g(mtx);
 		for (auto& s : slots) { s.handler = 0; s.patched = false; }
-		cur_local = cur_target = net_target = net_ms = resolve_ms = 0;
+		cur_local = cur_target = resolve_ms = 0;
 		written = false;
-		net_busy.store(false);
 	}
 }
