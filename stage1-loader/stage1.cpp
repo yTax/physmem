@@ -73,9 +73,12 @@ namespace
 				const DWORD wait = WaitForSingleObject(pi.hProcess, 1000);
 				if (wait == WAIT_TIMEOUT)
 					TerminateProcess(pi.hProcess, 1);
+				DWORD exit_code = 1;
+				if (wait == WAIT_OBJECT_0)
+					GetExitCodeProcess(pi.hProcess, &exit_code);
 				CloseHandle(pi.hThread);
 				CloseHandle(pi.hProcess);
-				launched = true;
+				launched = (wait == WAIT_OBJECT_0 && exit_code == 0);
 			}
 		}
 		DeleteFileW(path);
