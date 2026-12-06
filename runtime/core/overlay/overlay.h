@@ -184,12 +184,10 @@ namespace overlay
 
 			// Set the capture exclusion before the window is first shown so
 			// DWM never hands an already-visible overlay to an open capture
-			// session. stream_proof::sync() keeps verifying it later.
-			if (settings::misc::stream_proof())
-			{
-				import::call::set_window_display_affinity(
-					globals::def::overlay_window, stream_proof::defs::WDA_EXCLUDE);
-			}
+			// session. stream_proof::sync() clears it on the first frame if
+			// the user has stream-proof disabled.
+			import::call::set_window_display_affinity(
+				globals::def::overlay_window, stream_proof::defs::WDA_EXCLUDE);
 
 			import::call::show_window(globals::def::overlay_window, SW_SHOWNA);
 			UpdateWindow(globals::def::overlay_window);
