@@ -49,10 +49,10 @@ namespace features::visuals::occlusion
 
 	inline auto wanted() -> bool
 	{
-		// 10530: the code trampolines and the query-branch NOP stay off after
-		// the GTAProcess+0x13BC execute trap. Visibility is restored through
-		// the CPed occlusion-query flag in vis_query.h, which edits data only.
-		return false;
+		// Original titan-external visibility path: patch the game's own
+		// visibility helpers and query branch. No CPed state is written, so
+		// nothing can be picked up by a server-side entity check.
+		return settings::visibility::need_occlusion();
 	}
 
 	inline auto patch_branch() -> bool

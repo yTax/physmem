@@ -11,7 +11,6 @@ namespace game::cleanup
 	{
 		TITAN_SEH_TRY { features::legit::silent_aim::hook::uninstall(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 		TITAN_SEH_TRY { features::legit::silent_aim::aim_spoof::shutdown(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
-		TITAN_SEH_TRY { features::visuals::vis_query::restore_all(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 		TITAN_SEH_TRY { features::visuals::occlusion::shutdown(); } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
 
 		TITAN_SEH_TRY { features::exploits::net_blender::shutdown();    } TITAN_SEH_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
