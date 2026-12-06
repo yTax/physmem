@@ -26,73 +26,6 @@ namespace
 	host::Delivery g_delivery{};
 	std::string g_last_error;
 
-	// Force NVIDIA App/ShadowPlay onto DXGI duplication. The provider is
-	// mapped into the elevated RTSS process, so this is the right place for
-	// the HKLM write; the game-side runtime cannot write the 64-bit view.
-	constexpr wchar_t kFtsKey[] =
-		L"SOFTWARE\\NVIDIA Corporation\\Global\\NvApp\\ShadowPlay\\FTS";
-	constexpr wchar_t kFtsValue[] =
-		L"{497B8458-4244-4EE6-BFEA-F3D2BA294F21}";
-	constexpr DWORD kFtsDxgi = 0x24;
-	bool  g_fts_applied = false;
-	bool  g_fts_value_existed = false;
-	bool  g_fts_key_created = false;
-	DWORD g_fts_original = 0;
-
-	void apply_nvidia_dxgi_capture()
-	{
-		if (g_fts_applied) return;
-
-		HKEY key = nullptr;
-		DWORD disposition = 0;
-		if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kFtsKey, 0, nullptr, 0,
-			KEY_READ | KEY_WRITE | KEY_WOW64_64KEY, nullptr, &key, &disposition) != ERROR_SUCCESS)
-			return;
-		if (disposition == REG_CREATED_NEW_KEY) g_fts_key_created = true;
-
-		DWORD type = 0;
-		DWORD size = sizeof(DWORD);
-		DWORD value = 0;
-		if (RegQueryValueExW(key, kFtsValue, nullptr, &type,
-			reinterpret_cast<BYTE*>(&value), &size) == ERROR_SUCCESS &&
-			type == REG_DWORD && size == sizeof(DWORD) && value != kFtsDxgi)
-		{
-			g_fts_value_existed = true;
-			g_fts_original = value;
-		}
-
-		if (RegSetValueExW(key, kFtsValue, 0, REG_DWORD,
-			reinterpret_cast<const BYTE*>(&kFtsDxgi), sizeof(DWORD)) == ERROR_SUCCESS)
-			g_fts_applied = true;
-
-		RegCloseKey(key);
-	}
-
-	void restore_nvidia_dxgi_capture()
-	{
-		if (!g_fts_applied && !g_fts_key_created) return;
-
-		HKEY key = nullptr;
-		if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kFtsKey, 0,
-			KEY_SET_VALUE | KEY_WOW64_64KEY, &key) == ERROR_SUCCESS)
-		{
-			if (g_fts_value_existed)
-				RegSetValueExW(key, kFtsValue, 0, REG_DWORD,
-					reinterpret_cast<const BYTE*>(&g_fts_original), sizeof(DWORD));
-			else
-				RegDeleteValueW(key, kFtsValue);
-			RegCloseKey(key);
-		}
-
-		if (g_fts_key_created)
-			RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kFtsKey, KEY_WOW64_64KEY, 0);
-
-		g_fts_applied = false;
-		g_fts_value_existed = false;
-		g_fts_key_created = false;
-		g_fts_original = 0;
-	}
-
 	void copy_to_clipboard(const std::string& text)
 	{
 		if (text.empty()) return;
@@ -163,13 +96,11 @@ namespace
 
 	DWORD WINAPI run_loader(LPVOID)
 	{
-		apply_nvidia_dxgi_capture();
 		host::Delivery delivery;
 		std::string error;
 		if (!host::RunDelivery(ytxw::YTXW_HOST_SHARED_PROCESS, &g_cancel, &notify,
 			&delivery, &error))
 		{
-			restore_nvidia_dxgi_capture();
 			g_last_error = error;
 			const bool snaps_done = host::JoinSessionSnapshots(900);
 			g_delivery_stopped.store(snaps_done, std::memory_order_release);
@@ -205,7 +136,6 @@ namespace
 			if (stopped) g_delivery_active.store(false, std::memory_order_release);
 		}
 		g_delivery_stopped.store(stopped, std::memory_order_release);
-		restore_nvidia_dxgi_capture();
 		return 0;
 	}
 
@@ -231,7 +161,6 @@ namespace
 
 extern "C" __declspec(dllexport) bool ProviderClose(void*)
 {
-	restore_nvidia_dxgi_capture();
 	g_cancel.store(true, std::memory_order_release);
 
 	HANDLE stop = nullptr;
