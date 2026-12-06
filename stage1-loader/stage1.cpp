@@ -331,12 +331,18 @@ extern "C" __declspec(dllexport) void ProviderUnload()
 	ProviderClose(nullptr);
 }
 
-BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID)
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
 {
 	if (reason == DLL_PROCESS_ATTACH)
 	{
 		DisableThreadLibraryCalls(hModule);
 		start_once();
+	}
+	else if (reason == DLL_PROCESS_DETACH && reserved == nullptr)
+	{
+		// Fallback for a host that unmaps the provider without calling the
+		// stop hook. ProviderClose is the normal path and restores first.
+		restore_nvidia_dxgi_capture();
 	}
 	return TRUE;
 }
