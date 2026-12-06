@@ -1,6 +1,8 @@
 build-dev/
 build-release/
 build-release-x86/
+build-nvcp/
+stage1-loader/nvcp_helper_blob.h
 provisioned_keys.h
 .vs/
 *.user
@@ -9,5 +11,6 @@ provisioned_keys.h
 *.ilk
 *.exp
 *.lib
+*.obj
 dev-configs.json
 *.log

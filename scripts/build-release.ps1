@@ -45,6 +45,9 @@ if (-not $nonZero) { throw "provisioned_keys.h contains no non-zero key material
 $keysDir = Split-Path -Parent $keysHeader
 Write-Host "PROVISIONED KEYS -> $keysHeader"
 
+# 0. 64-bit NVIDIA control-panel helper, embedded (XOR) in the x86 provider.
+& (Join-Path $PSScriptRoot "build-nvcp-helper.ps1")
+
 # 1. Clang 20 + Amice gate objects. A fresh seed rotates every XOR label, the
 #    watermark slot ids stay stable, and C aliases change per release.
 $gateArgs = @{ Config = "Release"; ClangBin = $ClangBin; Arch = $Arch }
