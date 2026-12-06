@@ -510,6 +510,9 @@ namespace
 	// RTSS profile API, which is why RTSS must be closed during setup.
 	bool force_rtss_detection_none(const std::wstring& rtss_dir)
 	{
+		if (GetFileAttributesW((rtss_dir + L"\\RTSS.exe").c_str()) == INVALID_FILE_ATTRIBUTES)
+			return false;
+
 		using load_profile_fn    = void(__cdecl*)(const char*);
 		using set_property_fn    = BOOL(__cdecl*)(const char*, BYTE*, DWORD);
 		using save_profile_fn    = void(__cdecl*)(const char*);
