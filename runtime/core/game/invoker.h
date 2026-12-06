@@ -236,6 +236,8 @@ namespace invoker::natives
 	inline uint64_t  cave_addr  = 0;
 	inline uint64_t  slot_addr  = 0;
 	inline uint64_t  orig_func  = 0;
+	inline uint64_t  table_begin = 0;
+	inline uint64_t  table_end   = 0;
 	inline std::mutex call_mtx;
 	// Set when a timed-out call left the remote queue in an unknown state.
 	// Further writes would race a game thread that may still consume Q_ARGS.
@@ -280,6 +282,9 @@ namespace invoker::natives
 				(unsigned long long)natives_begin, (unsigned long long)natives_end);
 			return false;
 		}
+
+		table_begin = natives_begin;
+		table_end   = natives_end;
 
 		const size_t count = (size_t)((natives_end - natives_begin) / 8);
 		const uint64_t main_lo = memory::def::module_base;
@@ -382,6 +387,7 @@ namespace invoker::natives
 		if (queue_addr) inject::shellcode::free_remote(queue_addr);
 
 		queue_addr = cave_addr = slot_addr = orig_func = 0;
+		table_begin = table_end = 0;
 		queue_wedged = false;
 	}
 
@@ -435,6 +441,22 @@ namespace invoker::natives
 				return memory::read<uint64_t>(queue_addr + Q_HANDLER);
 		}
 		note_timeout();
+		return 0;
+	}
+
+	// Find the writeable function-pointer slot for an already-resolved native
+	// handler. Swapping the table pointer avoids modifying the handler page
+	// that adhesive guards/traps.
+	inline auto slot_for_handler(uint64_t handler) -> uint64_t
+	{
+		if (!handler || !table_begin || table_end <= table_begin) return 0;
+		for (uint64_t p = table_begin; p + sizeof(uint64_t) <= table_end; p += sizeof(uint64_t))
+		{
+			const uint64_t entry = memory::read<uint64_t>(p);
+			if (!entry) continue;
+			if (memory::read<uint64_t>(entry + ENTRY_FN_OFFSET) == handler)
+				return entry + ENTRY_FN_OFFSET;
+		}
 		return 0;
 	}
 

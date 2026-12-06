@@ -18,6 +18,10 @@ namespace features::legit::silent_aim::aim_spoof
 		bool     void_ret;
 		uint64_t handler;
 		bool     patched;
+		uint64_t slot;
+		uint64_t original;
+		uint64_t thunk;
+		bool     swapped;
 	};
 
 	inline slot_t slots[SLOT_COUNT] = {
@@ -54,6 +58,7 @@ namespace features::legit::silent_aim::aim_spoof
 		const uint64_t h = invoker::natives::handler_of(s.hash, args, n);
 		if (!h || !game::is_valid_ptr(h)) return;
 		s.handler = h;
+		s.slot = invoker::natives::slot_for_handler(h);
 		if (hook::is_native_bool(h) || (s.void_ret && memory::read<uint8_t>(h) == 0xC3))
 			s.patched = true;
 	}
@@ -69,22 +74,65 @@ namespace features::legit::silent_aim::aim_spoof
 		for (auto& s : slots) if (!s.handler) resolve_one(s);
 	}
 
-	inline auto set_patch(slot_t& s, bool on) -> void
+	inline auto make_native_thunk(bool void_ret) -> uint64_t
 	{
-		if (!s.handler || s.patched == on) return;
-		if (on)
+		static uint64_t bool_thunk = 0;
+		static uint64_t void_thunk = 0;
+		uint64_t& ref = void_ret ? void_thunk : bool_thunk;
+		if (ref) return ref;
+
+		static const uint8_t bool_code[11] = {
+			0x48, 0x8B, 0x01, 0x48, 0xC7, 0x00, 0x01, 0x00, 0x00, 0x00, 0xC3
+		};
+		static const uint8_t void_code[1] = { 0xC3 };
+		const uint8_t* code = void_ret ? void_code : bool_code;
+		const size_t   len  = void_ret ? sizeof(void_code) : sizeof(bool_code);
+
+		const uint64_t cave = inject::shellcode::alloc_remote(len, PAGE_READWRITE);
+		if (!cave) return 0;
+		if (!inject::shellcode::write_bytes(cave, code, len) ||
+			!inject::shellcode::make_executable(cave, len))
 		{
-			if (s.void_ret ? hook::native_return(s.handler) : hook::native_bool(s.handler, true)) s.patched = true;
+			inject::shellcode::free_remote(cave);
+			return 0;
 		}
-		else if (hook::restore(s.handler))
-			s.patched = false;
+		ref = cave;
+		return ref;
 	}
 
-	inline auto set_live_patches(bool) -> void
+	inline auto set_patch(slot_t& s, bool on) -> void
 	{
-		// 10527 canary: the four native handler patches are disabled after the
-		// GTAProcess+0x13BC execute trap. The direct aim-target write and the
-		// bullet-bending hook remain.
+		if (!s.handler || on == s.swapped) return;
+
+		if (!s.slot)
+			s.slot = invoker::natives::slot_for_handler(s.handler);
+		if (!s.slot) return;
+
+		if (on)
+		{
+			if (!s.thunk)
+				s.thunk = make_native_thunk(s.void_ret);
+			if (!s.thunk) return;
+
+			const uint64_t current = memory::read<uint64_t>(s.slot);
+			if (!current) return;
+			s.original = current;
+			if (memory::write<uint64_t>(s.slot, s.thunk))
+				s.swapped = true;
+		}
+		else if (s.original)
+		{
+			if (memory::write<uint64_t>(s.slot, s.original))
+				s.swapped = false;
+		}
+	}
+
+	inline auto set_live_patches(bool on) -> void
+	{
+		set_patch(slots[SLOT_BULLET], on);
+		set_patch(slots[SLOT_LOS],    on);
+		set_patch(slots[SLOT_LOS_2],  on);
+		set_patch(slots[SLOT_SCREEN], on);
 	}
 
 	inline auto write_target(uint64_t local, uint64_t target) -> void
@@ -146,7 +194,17 @@ namespace features::legit::silent_aim::aim_spoof
 	inline auto reset() -> void
 	{
 		std::lock_guard g(mtx);
-		for (auto& s : slots) { s.handler = 0; s.patched = false; }
+		for (auto& s : slots)
+		{
+			if (s.swapped && s.slot && s.original)
+				memory::write<uint64_t>(s.slot, s.original);
+			s.handler  = 0;
+			s.patched  = false;
+			s.slot     = 0;
+			s.original = 0;
+			s.thunk    = 0;
+			s.swapped  = false;
+		}
 		cur_local = cur_target = resolve_ms = 0;
 		written = false;
 	}
