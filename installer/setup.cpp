@@ -499,6 +499,54 @@ namespace
 			L"1", config.c_str()) != FALSE;
 	}
 
+	// RTSS's own game hook (RTSSHooks64.dll) is one of the third-party hooks
+	// adhesive traps inside GTAProcess. The overlay does not need it: the
+	// runtime owns the render path and the RTSS plugin is only the host.
+	// Match the GUI's "Application detection level = None" global setting so
+	// fresh installs and updates stop injecting that hook.
+	//
+	// AppDetectionLevel is a derived profile property: RTSS expands it into
+	// the per-API hook flags when it saves the profile. Write it through the
+	// RTSS profile API, which is why RTSS must be closed during setup.
+	bool force_rtss_detection_none(const std::wstring& rtss_dir)
+	{
+		using load_profile_fn    = void(__cdecl*)(const char*);
+		using set_property_fn    = BOOL(__cdecl*)(const char*, BYTE*, DWORD);
+		using save_profile_fn    = void(__cdecl*)(const char*);
+		using update_profiles_fn = void(__cdecl*);
+
+		const std::wstring dll = rtss_dir + L"\\RTSSHooks.dll";
+		HMODULE hooks = LoadLibraryW(dll.c_str());
+		bool ok = false;
+		if (hooks)
+		{
+			auto load = (load_profile_fn)GetProcAddress(hooks, "LoadProfile");
+			auto set  = (set_property_fn)GetProcAddress(hooks, "SetProfileProperty");
+			auto save = (save_profile_fn)GetProcAddress(hooks, "SaveProfile");
+			auto upd  = (update_profiles_fn)GetProcAddress(hooks, "UpdateProfiles");
+			if (load && set && save && upd)
+			{
+				load("");
+				DWORD level = 0;
+				ok = set("AppDetectionLevel", (BYTE*)&level, sizeof(level)) != FALSE;
+				save("");
+				upd();
+			}
+			FreeLibrary(hooks);
+		}
+
+		if (!ok)
+		{
+			// Older builds may read the key directly from the global profile.
+			const std::wstring profiles = rtss_dir + L"\\Profiles";
+			SHCreateDirectoryExW(nullptr, profiles.c_str(), nullptr);
+			const std::wstring global = profiles + L"\\Global";
+			ok = WritePrivateProfileStringW(L"Settings", L"AppDetectionLevel",
+				L"0", global.c_str()) != FALSE;
+		}
+		return ok;
+	}
+
 	struct InstallRequest
 	{
 		std::string setup_code;
@@ -896,6 +944,8 @@ namespace
 			emit("plugin_enable", "fail");
 		else
 			emit("plugin_enable", "ok");
+
+		(void)force_rtss_detection_none(rtss_dir);
 
 		post_stage(installer::UiView::kInstall,
 			installer::StageState::kDone, installer::StageState::kDone, installer::StageState::kActive,
