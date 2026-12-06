@@ -50,11 +50,14 @@ namespace sections
 				std::string name;
 				std::string id;
 				std::string share_code;
+				std::string description;
+				std::string visibility;
 				std::string body;
 				int         keybind   = 0;
 			};
 
 			inline std::mutex              cache_mu;
+			inline std::mutex              refresh_mu;
 			inline std::vector<entry_t>    cache;
 			inline uint64_t                cache_at = 0;
 			inline std::string             last_error;
@@ -64,8 +67,11 @@ namespace sections
 			inline uint64_t                last_autosave_ms = 0;
 			inline uint64_t                last_autosave_check_ms = 0;
 			inline std::atomic<bool>       autosave_in_flight { false };
+			inline std::atomic<bool>       final_save_pending { false };
 			inline std::atomic<bool>       autoload_ready { false };
 			inline std::atomic<bool>       autoload_fetched { false };
+			inline std::atomic<bool>       autoload_started { false };
+			inline HANDLE                  autoload_thread = nullptr;
 			inline bool                    pending_autoload_has_entry = false;
 			inline cloud_configs::Entry    pending_autoload_entry{};
 			inline bool                    keep_binds = true;
@@ -90,7 +96,7 @@ namespace sections
 						mutation_cv.wait(lock, [] {
 							return mutation_quit || !mutation_jobs.empty();
 						});
-						if (mutation_quit) return 0;
+						if (mutation_jobs.empty() && mutation_quit) return 0;
 						job = std::move(mutation_jobs.front());
 						mutation_jobs.pop_front();
 					}
@@ -128,6 +134,18 @@ namespace sections
 				last_error = err;
 			}
 
+			inline auto get_error() -> std::string
+			{
+				std::lock_guard<std::mutex> lk(cache_mu);
+				return last_error;
+			}
+
+			inline auto clear_error() -> void
+			{
+				std::lock_guard<std::mutex> lk(cache_mu);
+				last_error.clear();
+			}
+
 			inline auto invalidate() -> void
 			{
 				std::lock_guard<std::mutex> lk(cache_mu);
@@ -140,6 +158,8 @@ namespace sections
 				r.name             = e.title.empty() ? e.id : e.title;
 				r.id               = e.id;
 				r.share_code       = e.share_code;
+				r.description      = e.description;
+				r.visibility       = e.visibility;
 				r.body             = e.body;
 				r.favorite         = e.favorite;
 				r.autoload         = e.autoload;
@@ -155,6 +175,7 @@ namespace sections
 			inline auto refresh(bool include_library) -> bool
 			{
 				if (stopping.load(std::memory_order_acquire)) return false;
+				std::lock_guard<std::mutex> refresh_lock(refresh_mu);
 				std::vector<cloud_configs::Entry> owned;
 				std::string err;
 				if (!cloud_configs::list(&owned, &err))
@@ -187,6 +208,7 @@ namespace sections
 					cache = std::move(next);
 					cache_at = (uint64_t)GetTickCount64();
 				}
+				clear_error();
 				return true;
 			}
 
@@ -240,8 +262,9 @@ namespace sections
 				DWORD m_tid = 0;
 				{
 					std::lock_guard<std::mutex> lock(mutation_mu);
+					// Let the worker drain already-queued saves before it exits;
+					// post_mutation() rejects new work once stopping is set.
 					mutation_quit = true;
-					mutation_jobs.clear();
 					m_handle = mutation_thread;
 					m_tid = mutation_tid;
 				}
@@ -289,7 +312,29 @@ namespace sections
 						refresh_done = false;
 					}
 				}
-				return mutation_done && refresh_done;
+				HANDLE a_handle = nullptr;
+				{
+					std::lock_guard<std::mutex> lk(cache_mu);
+					a_handle = autoload_thread;
+				}
+				bool autoload_done_now = true;
+				if (a_handle)
+				{
+					if (WaitForSingleObject(a_handle, (DWORD)timeout_ms) == WAIT_OBJECT_0)
+					{
+						std::lock_guard<std::mutex> lk(cache_mu);
+						if (autoload_thread == a_handle)
+						{
+							CloseHandle(autoload_thread);
+							autoload_thread = nullptr;
+						}
+					}
+					else
+					{
+						autoload_done_now = false;
+					}
+				}
+				return mutation_done && refresh_done && autoload_done_now;
 			}
 
 			inline auto ensure_cache() -> void
@@ -349,6 +394,8 @@ namespace sections
 						out->id               = e->id;
 						out->share_code       = e->share_code;
 						out->title            = e->name;
+						out->description      = e->description;
+						out->visibility       = e->visibility;
 						out->body             = e->body;
 						out->favorite         = e->favorite;
 						out->autoload         = e->autoload;
@@ -403,21 +450,23 @@ namespace sections
 					in.id = existing->id;
 					in.autoload = existing->autoload;
 					in.favorite = existing->favorite;
+					in.description = existing->description;
+					in.visibility = existing->visibility;
 				}
 				in.title = save_title;
-				in.visibility = "private";
+				if (in.visibility.empty()) in.visibility = "private";
 				in.autoload = true;
 				in.body = serialize_current();
 				if (out_created) *out_created = created;
 				{
 					std::lock_guard<std::mutex> lk(cache_mu);
-					last_saved_body = in.body;
+					// Only start the cooldown here. last_saved_body is updated
+					// after the cloud write succeeds so a failed save retries.
 					last_autosave_ms = (uint64_t)GetTickCount64();
 				}
 
 				return post_mutation([in]()
 				{
-					if (stopping.load(std::memory_order_acquire)) return;
 					cloud_configs::Entry saved;
 					std::string err;
 					if (!cloud_configs::save(in, &saved, &err))
@@ -441,6 +490,7 @@ namespace sections
 					}
 					autoload_ready.store(true, std::memory_order_release);
 					upsert_cached_entry(cached);
+					clear_error();
 					invalidate();
 					request_refresh_async();
 				});
@@ -481,10 +531,11 @@ namespace sections
 				cloud_configs::Entry e;
 				if (!lookup_entry(name, &e)) return false;
 				if (!deserialize_apply(e.body, e.marketplace)) return false;
+
+				const std::string snapshot = serialize_current();
 				if (!e.marketplace)
 				{
 					const std::string resolved_name = e.title.empty() ? name : e.title;
-					const std::string snapshot = serialize_current();
 					{
 						std::lock_guard<std::mutex> lk(cache_mu);
 						active_config_id = e.id;
@@ -495,6 +546,14 @@ namespace sections
 					if (!e.autoload && !e.id.empty())
 						set_autoload(resolved_name, true);
 				}
+				else
+				{
+					// Previewing a Marketplace config must not be written back
+					// into the active profile by the autosave timer.
+					std::lock_guard<std::mutex> lk(cache_mu);
+					last_saved_body = snapshot;
+				}
+				clear_error();
 				return true;
 			}
 
@@ -635,31 +694,60 @@ namespace sections
 				return {};
 			}
 
-			inline std::atomic<bool> autoload_done { false };
-
 			// Runs off the overlay thread: fetches the cloud list and target
 			// body over HTTPS, then hands it to tick_autosave() so
 			// deserialize_cloud() always mutates cfg->options/locations on the
-			// overlay thread with zero data races.
+			// overlay thread with zero data races. A transient cloud failure is
+			// retried instead of disabling autoload/autosave for the session.
+			inline DWORD WINAPI autoload_main(LPVOID)
+			{
+				for (;;)
+				{
+					if (stopping.load(std::memory_order_acquire)) return 0;
+					if (refresh(true))
+					{
+						auto name = get_autoload_name();
+						cloud_configs::Entry fetched{};
+						bool has_entry = false;
+						bool ok = true;
+						if (!name.empty())
+						{
+							if (!lookup_entry(name, &fetched)) ok = false;
+							else has_entry = true;
+						}
+						if (ok)
+						{
+							{
+								std::lock_guard<std::mutex> lk(cache_mu);
+								pending_autoload_has_entry = has_entry;
+								pending_autoload_entry = std::move(fetched);
+							}
+							autoload_fetched.store(true, std::memory_order_release);
+							return 0;
+						}
+					}
+					for (int i = 0; i < 30; ++i)
+					{
+						if (stopping.load(std::memory_order_acquire)) return 0;
+						Sleep(100);
+					}
+				}
+			}
+
 			inline auto autoload_if_set() -> bool
 			{
-				if (autoload_done.exchange(true)) return false;
-				if (!refresh(true)) return false;
-				auto name = get_autoload_name();
-				cloud_configs::Entry fetched{};
-				bool has_entry = false;
-				if (!name.empty())
+				if (autoload_started.exchange(true, std::memory_order_acq_rel)) return false;
+				HANDLE thread = CreateThread(nullptr, 0, autoload_main, nullptr, 0, nullptr);
+				if (!thread)
 				{
-					if (!lookup_entry(name, &fetched)) return false;
-					has_entry = true;
+					autoload_started.store(false, std::memory_order_release);
+					return false;
 				}
 				{
 					std::lock_guard<std::mutex> lk(cache_mu);
-					pending_autoload_has_entry = has_entry;
-					pending_autoload_entry = std::move(fetched);
+					autoload_thread = thread;
 				}
-				autoload_fetched.store(true, std::memory_order_release);
-				return has_entry;
+				return true;
 			}
 
 			// Debounced cloud autosave called from the overlay thread. Also
@@ -668,6 +756,8 @@ namespace sections
 			inline auto tick_autosave(bool menu_closed_now) -> void
 			{
 				if (stopping.load(std::memory_order_acquire)) return;
+				if (menu_closed_now)
+					final_save_pending.store(true, std::memory_order_release);
 
 				if (autoload_fetched.exchange(false, std::memory_order_acq_rel))
 				{
@@ -699,6 +789,17 @@ namespace sections
 							}
 							autoload_ready.store(true, std::memory_order_release);
 						}
+						else
+						{
+							// A broken autoload document must not disable cloud
+							// autosave for the whole session.
+							const std::string baseline = serialize_current();
+							{
+								std::lock_guard<std::mutex> lk(cache_mu);
+								last_saved_body = baseline;
+							}
+							autoload_ready.store(true, std::memory_order_release);
+						}
 					}
 					else
 					{
@@ -719,10 +820,11 @@ namespace sections
 				constexpr uint64_t kAutosaveCooldownMs = 35000;
 				constexpr uint64_t kPollIntervalMs     = 5000;
 				const uint64_t now_ms = (uint64_t)GetTickCount64();
+				const bool force = final_save_pending.exchange(false, std::memory_order_acq_rel);
 
-				if (last_autosave_ms != 0 && (now_ms - last_autosave_ms) < kAutosaveCooldownMs)
+				if (!force && last_autosave_ms != 0 && (now_ms - last_autosave_ms) < kAutosaveCooldownMs)
 					return;
-				if (!menu_closed_now && last_autosave_check_ms != 0 &&
+				if (!force && !menu_closed_now && last_autosave_check_ms != 0 &&
 					(now_ms - last_autosave_check_ms) < kPollIntervalMs)
 					return;
 				last_autosave_check_ms = now_ms;
@@ -761,12 +863,14 @@ namespace sections
 						in.id = target->id;
 						in.title = target->name;
 						in.favorite = target->favorite;
+						in.description = target->description;
+						in.visibility = target->visibility;
 					}
 					else
 					{
 						in.title = "Default";
 					}
-					in.visibility = "private";
+					if (in.visibility.empty()) in.visibility = "private";
 					in.autoload = true;
 					in.body = body;
 				}
@@ -781,7 +885,6 @@ namespace sections
 						~FlightReset() { autosave_in_flight.store(false, std::memory_order_release); }
 					} reset_guard;
 
-					if (stopping.load(std::memory_order_acquire)) return;
 					cloud_configs::Entry saved;
 					std::string err;
 					if (!cloud_configs::save(in, &saved, &err))
@@ -804,9 +907,13 @@ namespace sections
 					}
 					autoload_ready.store(true, std::memory_order_release);
 					upsert_cached_entry(cached);
+					clear_error();
 				});
 				if (!queued)
+				{
 					autosave_in_flight.store(false, std::memory_order_release);
+					final_save_pending.store(true, std::memory_order_release);
+				}
 			}
 
 			inline auto clipboard_set(const std::string& text) -> bool
@@ -1030,6 +1137,21 @@ namespace sections
 						gui->window_drawlist()->AddText(fc, fc->FontSize, ImVec2(IM_FLOOR(cur.x + panel_w - hs.x - SCALE(4.f)), IM_FLOOR(cur.y + (h - fc->FontSize) * 0.5f)), draw->get_clr(clr->widgets.text_inactive, 0.55f), hint);
 					}
 					ImGui::Dummy(ImVec2(panel_w, h));
+				}
+
+				const std::string cfg_error = backend::get_error();
+				if (!cfg_error.empty())
+				{
+					ImFont* fe = font->get(ui_font_data, 10);
+					if (fe)
+					{
+						const ImVec2 cur = ImGui::GetCursorScreenPos();
+						draw->text_clipped(gui->window_drawlist(), fe, cur,
+							ImVec2(cur.x + panel_w, cur.y + SCALE(16.f)),
+							draw->get_clr(ImVec4(1.f, 0.42f, 0.42f, 1.f)),
+							cfg_error.c_str(), gui->text_end(cfg_error.c_str()), NULL, ImVec2(0.f, 0.5f));
+					}
+					ImGui::Dummy(ImVec2(panel_w, SCALE(18.f)));
 				}
 
 				ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize,     SCALE(4.f));

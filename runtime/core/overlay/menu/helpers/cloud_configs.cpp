@@ -143,7 +143,13 @@ namespace cloud_configs
 
 		bool dev_path(std::string* path)
 		{
-			*path = "dev-configs.json";
+			// The runtime is hosted by RTSS.exe whose working directory is under
+			// Program Files. Use the user's temp directory so -Dev configs are
+			// writable without elevation.
+			char temp[MAX_PATH] = {};
+			const DWORD len = GetTempPathA(MAX_PATH, temp);
+			if (len == 0 || len >= MAX_PATH) return false;
+			*path = std::string(temp, len) + "dev-configs.json";
 			return true;
 		}
 

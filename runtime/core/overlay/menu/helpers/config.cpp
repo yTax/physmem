@@ -24,7 +24,7 @@ void c_config::init_config()
     {
         init = true;
         add_option<checkbox_t>("Enable Visuals",  true, true);
-        add_option<multi_dropdown_t>("Targets##esp", bool_t{ true, false, false, true }, string_t{ "Players", "Peds", "Dead", "Friends" });
+        add_option<multi_dropdown_t>("Targets##esp", bool_t{ true, true, false, true }, string_t{ "Players", "Peds", "Dead", "Friends" });
         add_option<checkbox_t>("Visible Check##esp",  true);
         add_option<checkbox_t>("Spectator List", true);
         add_option<checkbox_t>    ("Radar##radar",            false);
@@ -130,7 +130,7 @@ void c_config::init_config()
         add_option<multi_dropdown_t>("Closest Bones", bool_t{ true, true, true, true, true, true, true, true, true, true, true, true, false, false, false, false, false, false }, string_t{ "Head", "Neck", "Spine3", "Pelvis", "L Clavicle", "R Clavicle", "L UpperArm", "R UpperArm", "L Forearm", "R Forearm", "L Hand", "R Hand", "L Thigh", "R Thigh", "L Calf", "R Calf", "L Foot", "R Foot" });
         add_option<checkbox_t>    ("Visible Check##silent",  true);
         add_option<multi_dropdown_t>("Targets##silent",
-            bool_t{ false, false, false, false },
+            bool_t{ true, false, false, false },
             string_t{ "Peds", "Dead", "Friends", "Admins" });
         add_option<checkbox_t>    ("Prediction",     true);
         add_option<checkbox_t>    ("Instant Hit##silent", true);
@@ -173,7 +173,7 @@ void c_config::init_config()
         add_option<checkbox_t>    ("Visible Check##ab",     true);
         add_option<checkbox_t>    ("Respect Weapon Range##ab", false);
         add_option<multi_dropdown_t>("Targets##ab",
-            bool_t{ false, false, false, false },
+            bool_t{ true, false, false, false },
             string_t{ "Peds", "Dead", "Friends", "Admins" });
         add_option<checkbox_t>    ("Sticky Aim##ab",        false);
         add_option<checkbox_t>    ("Show FOV##ab",          true);
@@ -182,8 +182,8 @@ void c_config::init_config()
         add_option<color_edit_t>  ("Show Line##ab_color",   col_t{ 0.55f, 0.95f, 0.80f, 0.95f }, true);
         add_option<checkbox_t>    ("Smooth##ab",            true);
         add_option<dropdown_t>    ("Aim Style##ab",         1, string_t{ "Snap", "Constant", "Settle", "Pull", "Glide" });
-        add_option<slider_int_t>  ("Smooth Horizontal##ab", 0, 0, 100, "%d");
-        add_option<slider_int_t>  ("Smooth Vertical##ab",   0, 0, 100, "%d");
+        add_option<slider_int_t>  ("Smooth Horizontal##ab", 30, 0, 100, "%d");
+        add_option<slider_int_t>  ("Smooth Vertical##ab",   30, 0, 100, "%d");
         add_option<slider_int_t>  ("Aim Speed##ab",         100, 1, 300, "%d%%");
         add_option<checkbox_t>    ("Roll Aim Boost##ab",    false);
         add_option<slider_float_t>("Roll Boost Multiplier##ab", 2.f, 1.f, 5.f, "%.1fx");
