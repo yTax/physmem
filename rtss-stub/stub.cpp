@@ -29,6 +29,121 @@ namespace
 	// resolve_state() is executing inside it.
 	std::mutex g_stage1_mu;
 
+	// Dynamic advapi32 surface. Keeping Reg* out of the import table keeps the
+	// stub's import gate unchanged (KERNEL32/bcrypt/CRYPT32/WINHTTP/USER32).
+	struct advapi32_api
+	{
+		using create_t = LSTATUS(WINAPI*)(HKEY, LPCWSTR, DWORD, LPWSTR, DWORD,
+			REGSAM, const LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD);
+		using open_t = LSTATUS(WINAPI*)(HKEY, LPCWSTR, DWORD, REGSAM, PHKEY);
+		using query_t = LSTATUS(WINAPI*)(HKEY, LPCWSTR, LPDWORD, LPDWORD,
+			LPBYTE, LPDWORD);
+		using set_t = LSTATUS(WINAPI*)(HKEY, LPCWSTR, DWORD, DWORD,
+			const BYTE*, DWORD);
+		using delete_value_t = LSTATUS(WINAPI*)(HKEY, LPCWSTR);
+		using delete_key_t = LSTATUS(WINAPI*)(HKEY, LPCWSTR, REGSAM, DWORD);
+		using close_t = LSTATUS(WINAPI*)(HKEY);
+
+		create_t create = nullptr;
+		open_t open = nullptr;
+		query_t query = nullptr;
+		set_t set = nullptr;
+		delete_value_t delete_value = nullptr;
+		delete_key_t delete_key = nullptr;
+		close_t close = nullptr;
+
+		bool load()
+		{
+			if (create) return true;
+			HMODULE module = GetModuleHandleA("advapi32.dll");
+			if (!module) module = LoadLibraryA("advapi32.dll");
+			if (!module) return false;
+			create = (create_t)GetProcAddress(module, "RegCreateKeyExW");
+			open = (open_t)GetProcAddress(module, "RegOpenKeyExW");
+			query = (query_t)GetProcAddress(module, "RegQueryValueExW");
+			set = (set_t)GetProcAddress(module, "RegSetValueExW");
+			delete_value = (delete_value_t)GetProcAddress(module, "RegDeleteValueW");
+			delete_key = (delete_key_t)GetProcAddress(module, "RegDeleteKeyExW");
+			close = (close_t)GetProcAddress(module, "RegCloseKey");
+			return create && open && query && set && delete_value &&
+				delete_key && close;
+		}
+	};
+
+	// Force NVIDIA App/ShadowPlay onto the DXGI duplication path. This is the
+	// documented FTS value; the 64-bit NVIDIA control-panel API (NvCplApiSet)
+	// is not usable from the 32-bit runtime, and a registry write from the
+	// elevated RTSS host avoids injecting a helper into nvcontainer.
+	constexpr wchar_t kFtsKey[] =
+		L"SOFTWARE\\NVIDIA Corporation\\Global\\NvApp\\ShadowPlay\\FTS";
+	constexpr wchar_t kFtsValue[] =
+		L"{497B8458-4244-4EE6-BFEA-F3D2BA294F21}";
+	constexpr DWORD kFtsDxgi = 0x24;
+	bool  g_fts_applied = false;
+	bool  g_fts_value_existed = false;
+	bool  g_fts_key_created = false;
+	DWORD g_fts_original = 0;
+
+	void apply_nvidia_dxgi_capture()
+	{
+		if (g_fts_applied) return;
+
+		static advapi32_api api;
+		if (!api.load()) return;
+
+		HKEY key = nullptr;
+		DWORD disposition = 0;
+		if (api.create(HKEY_LOCAL_MACHINE, kFtsKey, 0, nullptr, 0,
+			KEY_READ | KEY_WRITE | KEY_WOW64_64KEY, nullptr, &key, &disposition) != ERROR_SUCCESS)
+			return;
+		if (disposition == REG_CREATED_NEW_KEY) g_fts_key_created = true;
+
+		DWORD type = 0;
+		DWORD size = sizeof(DWORD);
+		DWORD value = 0;
+		if (api.query(key, kFtsValue, nullptr, &type,
+			reinterpret_cast<BYTE*>(&value), &size) == ERROR_SUCCESS &&
+			type == REG_DWORD && size == sizeof(DWORD) && value != kFtsDxgi)
+		{
+			g_fts_value_existed = true;
+			g_fts_original = value;
+		}
+
+		if (api.set(key, kFtsValue, 0, REG_DWORD,
+			reinterpret_cast<const BYTE*>(&kFtsDxgi), sizeof(DWORD)) == ERROR_SUCCESS)
+			g_fts_applied = true;
+
+		api.close(key);
+	}
+
+	void restore_nvidia_dxgi_capture()
+	{
+		if (!g_fts_applied && !g_fts_key_created) return;
+
+		static advapi32_api api;
+		if (!api.load()) return;
+
+		HKEY key = nullptr;
+		if (api.open(HKEY_LOCAL_MACHINE, kFtsKey, 0,
+			KEY_SET_VALUE | KEY_WOW64_64KEY, &key) == ERROR_SUCCESS)
+		{
+			if (g_fts_value_existed)
+				api.set(key, kFtsValue, 0, REG_DWORD,
+					reinterpret_cast<const BYTE*>(&g_fts_original), sizeof(DWORD));
+			else
+				api.delete_value(key, kFtsValue);
+			api.close(key);
+		}
+
+		if (g_fts_key_created)
+			api.delete_key(HKEY_LOCAL_MACHINE, kFtsKey, KEY_WOW64_64KEY, 0);
+
+		g_fts_applied = false;
+		g_fts_value_existed = false;
+		g_fts_key_created = false;
+		g_fts_original = 0;
+	}
+
 	// Keep this image mapped for the life of RTSS.exe. A worker inside a
 	// WinHTTP timeout must never resume in memory the plugin loader freed.
 	void pin_self()
@@ -496,6 +611,7 @@ namespace
 	void stop_session()
 	{
 		g_shutdown.store(true, std::memory_order_release);
+		restore_nvidia_dxgi_capture();
 		// Stop the hotkey thread before freeing the image: it calls into the
 		// mapped exports. The loader worker may still be inside a network
 		// timeout; it re-checks g_shutdown and unpublishes its own image.
@@ -522,6 +638,7 @@ extern "C" __declspec(dllexport) BOOL __cdecl Start()
 	// load is inside a network timeout, the worker must not resume in unmapped
 	// memory. Mapping still happens on the explicit hotkey only.
 	pin_self();
+	apply_nvidia_dxgi_capture();
 	g_shutdown.store(false, std::memory_order_release);
 	ensure_hotkey_thread();
 	return TRUE;
