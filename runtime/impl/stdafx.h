@@ -141,6 +141,7 @@ namespace fivem
 #include <core/game/features/visuals/spectators.h>
 #include <core/game/features/visuals/keybind_list.h>
 #include <core/game/features/visuals/radar.h>
+#include <core/game/features/visuals/vis_diag.h>
 #include <core/game/features/visuals/occlusion.h>
 
 #include <core/game/features/legit/aim_spoof.h>

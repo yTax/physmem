@@ -228,11 +228,15 @@ namespace features::visuals::occlusion
 
 		namespace iv = game::offsets::is_vis;
 
-		const bool pixels  = install(hook_pixels,  iv::pixel_count_fn, PIXELS_PROLOGUE,  PIXELS_PATCH,  PIXELS_TAIL,  sizeof(PIXELS_TAIL));
-		const bool visible = install(hook_visible, iv::is_visible_fn,  VISIBLE_PROLOGUE, VISIBLE_PATCH, VISIBLE_TAIL, sizeof(VISIBLE_TAIL));
-		const bool branch  = patch_branch();
-		if (!pixels || !visible || !branch)
-			DEV_LOG("occlusion: hook states pixels=%d visible=%d branch=%d len=%u",
-				(int)pixels, (int)visible, (int)branch, (unsigned)iv::query_branch_len);
+		// The pixel/visible shells key off CPed flag 0x20000000. The game does
+		// not set that flag on remote players, so the shells force every one
+		// of them to "not visible". Only the branch patch is installed: it
+		// makes the game run its own query path for every ped without writing
+		// any entity state.
+		const bool branch = patch_branch();
+		vis_diag::tick(iv::pixel_count_fn, iv::is_visible_fn,
+			hook_pixels.installed, hook_visible.installed, branch);
+		if (!branch)
+			DEV_LOG("occlusion: branch patch failed len=%u", (unsigned)iv::query_branch_len);
 	}
 }
