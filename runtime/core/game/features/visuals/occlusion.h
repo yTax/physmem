@@ -49,7 +49,10 @@ namespace features::visuals::occlusion
 
 	inline auto wanted() -> bool
 	{
-		return settings::visibility::need_occlusion();
+		// 10528 canary: the visibility trampolines and query-branch patch are
+		// disabled for the GTAProcess+0x13BC execute trap. ESP rendering and
+		// the rest of the feature set are unchanged.
+		return false;
 	}
 
 	inline auto patch_branch() -> bool
