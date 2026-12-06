@@ -516,7 +516,7 @@ namespace
 		using load_profile_fn    = void(__cdecl*)(const char*);
 		using set_property_fn    = BOOL(__cdecl*)(const char*, BYTE*, DWORD);
 		using save_profile_fn    = void(__cdecl*)(const char*);
-		using update_profiles_fn = void(__cdecl*);
+		using update_profiles_fn = void(__cdecl*)(void);
 
 		const std::wstring dll = rtss_dir + L"\\RTSSHooks.dll";
 		HMODULE hooks = LoadLibraryW(dll.c_str());
