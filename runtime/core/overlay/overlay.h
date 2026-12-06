@@ -161,7 +161,7 @@ namespace overlay
 			globals::def::overlay_window = import::call::create_window_ex_a(
 				overlay::window::ex_click_through,
 				class_name, class_name,
-				WS_POPUP | WS_VISIBLE,
+				WS_POPUP,
 				win_x, win_y, win_w, win_h,
 				NULL, NULL, wc.hInstance, NULL);
 
@@ -182,7 +182,16 @@ namespace overlay
 					(unsigned long)GetLastError());
 			}
 
-			import::call::show_window(globals::def::overlay_window, SW_SHOWDEFAULT);
+			// Set the capture exclusion before the window is first shown so
+			// DWM never hands an already-visible overlay to an open capture
+			// session. stream_proof::sync() keeps verifying it later.
+			if (settings::misc::stream_proof())
+			{
+				import::call::set_window_display_affinity(
+					globals::def::overlay_window, stream_proof::defs::WDA_EXCLUDE);
+			}
+
+			import::call::show_window(globals::def::overlay_window, SW_SHOWNA);
 			UpdateWindow(globals::def::overlay_window);
 
 			DEV_LOG("overlay::window::create: hwnd=%p class=%s rect=%d,%d %dx%d",
