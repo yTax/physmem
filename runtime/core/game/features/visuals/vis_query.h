@@ -9,7 +9,7 @@ namespace features::visuals::vis_query
 	constexpr uint32_t USE_OCCLUSION_QUERY = 0x20000000;
 	constexpr uint64_t TICK_MS             = 100;
 	constexpr uint64_t RESTORE_GRACE_MS    = 2000;
-	constexpr float    MAX_RANGE           = 1000.f;
+	constexpr float    MAX_RANGE           = 400.f;
 
 	struct touched_t
 	{
