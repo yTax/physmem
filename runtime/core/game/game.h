@@ -43,6 +43,7 @@ namespace game::threads
 		while (!runtime::should_stop())
 		{
 			if (wait_or_stop(8)) break;
+			SAFE_TICK(features::visuals::vis_query::tick);
 			SAFE_TICK(features::visuals::occlusion::tick);
 		}
 		return 0;
