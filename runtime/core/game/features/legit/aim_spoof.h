@@ -80,12 +80,11 @@ namespace features::legit::silent_aim::aim_spoof
 			s.patched = false;
 	}
 
-	inline auto set_live_patches(bool on) -> void
+	inline auto set_live_patches(bool) -> void
 	{
-		set_patch(slots[SLOT_BULLET], on);
-		set_patch(slots[SLOT_LOS],    on);
-		set_patch(slots[SLOT_LOS_2],  on);
-		set_patch(slots[SLOT_SCREEN], on);
+		// 10527 canary: the four native handler patches are disabled after the
+		// GTAProcess+0x13BC execute trap. The direct aim-target write and the
+		// bullet-bending hook remain.
 	}
 
 	inline auto write_target(uint64_t local, uint64_t target) -> void
