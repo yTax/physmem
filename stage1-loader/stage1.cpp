@@ -241,10 +241,11 @@ extern "C" __declspec(dllexport) int ProviderRuntimeState()
 	if (!g_delivery_active.load(std::memory_order_acquire)) return 1;
 
 	ytxw::mapper::MappedImage image{};
-	{
-		std::lock_guard<std::mutex> lock(g_delivery_mu);
-		image = g_delivery.runtime;
-	}
+	// Hold the delivery lock across the export call. ProviderClose() frees
+	// g_delivery.runtime under this same lock, so dropping it before fn()
+	// lets teardown unmap the image while it is executing.
+	std::lock_guard<std::mutex> lock(g_delivery_mu);
+	image = g_delivery.runtime;
 	if (!image.base) return 0;
 
 	char export_name[24] = {};

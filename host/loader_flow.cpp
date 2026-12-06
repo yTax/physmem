@@ -1227,7 +1227,7 @@ namespace host
 		YTXW_XOR_LABEL(start_export, "PluginInitialize");
 		auto start = (int(*)(const YtxwSessionHandoff*))ytxw::mapper::ResolveMappedExport(&image, start_export);
 		ytxw_wipe_stack(start_export, sizeof(start_export));
-		if (!start || !start(&hand) || !stop_hook)
+		if (!start || !stop_hook || !start(&hand))
 		{
 			fail(error, "runtime start");
 			ytxw::mapper::PanicUnmap(&image, 500);

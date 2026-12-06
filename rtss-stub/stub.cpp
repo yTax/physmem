@@ -24,6 +24,10 @@ namespace
 	HANDLE g_hotkey_ready = nullptr;
 	HANDLE g_loader_thread = nullptr;
 	ytxw::mapper::MappedImage g_stage1{};
+	// Serializes map/run, export calls, and unmap. Stop() can race the hotkey
+	// thread and the loader worker; without this the image can be freed while
+	// resolve_state() is executing inside it.
+	std::mutex g_stage1_mu;
 
 	// Keep this image mapped for the life of RTSS.exe. A worker inside a
 	// WinHTTP timeout must never resume in memory the plugin loader freed.
@@ -228,6 +232,11 @@ namespace
 		}
 
 		ytxw::mapper::MappedImage image;
+		// Hold the image lock across map/run so panic() cannot free a previous
+		// image while this thread is mapping or running into the new one.
+		std::lock_guard<std::mutex> image_lock(g_stage1_mu);
+		if (g_shutdown.load(std::memory_order_acquire))
+			return false;
 		bool mapped = ytxw::mapper::MapInProcess(opened.plaintext.data(), opened.plaintext.size(), &image);
 		ytxw::crypto::SecureWipe(opened.plaintext.data(), opened.plaintext.size());
 		opened.plaintext.clear();
@@ -244,6 +253,13 @@ namespace
 			ytxw::mapper::PanicUnmap(&image, 500);
 			return false;
 		}
+		if (g_shutdown.load(std::memory_order_acquire))
+		{
+			// Stop() began while the entry was running. Do not publish the
+			// image; free it here while the lock still excludes panic().
+			ytxw::mapper::PanicUnmap(&image, 500);
+			return false;
+		}
 		g_stage1 = image;
 		g_active.store(true, std::memory_order_release);
 		return true;
@@ -251,6 +267,7 @@ namespace
 
 	void panic()
 	{
+		std::lock_guard<std::mutex> lock(g_stage1_mu);
 		if (!g_stage1.base)
 		{
 			g_active.store(false, std::memory_order_release);
@@ -260,15 +277,22 @@ namespace
 		// as well would let the 900 ms budget expire before the unmap runs.
 		// Only report the session inactive once the image was actually freed;
 		// a refused unmap keeps F10/F9 as retries instead of hiding a live image.
-		if (ytxw::mapper::PanicUnmap(&g_stage1, 900))
+		const ytxw::mapper::MappedImage original = g_stage1;
+		ytxw::mapper::MappedImage image = original;
+		g_stage1 = {};
+		if (ytxw::mapper::PanicUnmap(&image, 900))
 		{
-			g_stage1 = {};
 			g_active.store(false, std::memory_order_release);
+			return;
 		}
+		// Refused: keep the pre-call copy so a later F10/F9 can retry. The
+		// single-flight claim in PanicUnmap rejects a second concurrent free.
+		g_stage1 = original;
 	}
 
 	bool resolve_state(const char* export_name, bool fallback)
 	{
+		std::lock_guard<std::mutex> lock(g_stage1_mu);
 		if (!g_stage1.base) return false;
 		char name[24] = {};
 		size_t n = strlen(export_name);
@@ -472,8 +496,11 @@ namespace
 	void stop_session()
 	{
 		g_shutdown.store(true, std::memory_order_release);
-		panic();
+		// Stop the hotkey thread before freeing the image: it calls into the
+		// mapped exports. The loader worker may still be inside a network
+		// timeout; it re-checks g_shutdown and unpublishes its own image.
 		stop_hotkey_thread();
+		panic();
 		stop_loader_thread();
 	}
 }
