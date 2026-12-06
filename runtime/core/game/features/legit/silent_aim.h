@@ -725,7 +725,7 @@ namespace skel = features::visuals::skeleton;
 
 	inline auto push_spoof_target(game::remote_ptr<game::c_ped> local, game::remote_ptr<game::c_ped> ped, uint64_t now) -> void
 	{
-		aim_spoof::set_target((uint64_t)local, (uint64_t)ped, now);
+		aim_spoof::set_target((uint64_t)local, (uint64_t)ped);
 		spoof_target_ped = (uint64_t)ped;
 		spoof_seen_ms    = now;
 		spoof_live       = true;
